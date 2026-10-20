@@ -284,7 +284,8 @@ async function enforcement(main) {
   main.innerHTML = `
     ${head('Enforcement', `What the gates actually did. The audit log records friction, not
       traffic: an allowed call leaves no entry, so every number here is a refusal, a compliance,
-      a contest, a human override, or a refusal an audit-mode rule would have made.`)}
+      a contest, a human override, a refusal an audit-mode rule would have made, or a correction
+      the user typed.`)}
 
     <div class="callout">
       <b>${num(t.deny)} denials produced ${num(t.comply)} lessons.</b>
@@ -311,6 +312,8 @@ async function enforcement(main) {
       ${tile({ label: 'Lessons written', value: num(t.comply), sub: 'the gate’s purpose', meter: captureRate })}
       ${tile({ label: 'Contested', value: num(t.adjudication), sub: 'on the record', meter: contestRate })}
       ${tile({ label: 'Sessions affected', value: num(t.sessions_affected) })}
+      ${tile({ label: 'Armed by the user', value: num(t.arm),
+               sub: `${num(t.arm_repeats)} repeat a stored lesson` })}
     </div>
 
     <div class="grid" style="margin-top:1rem">
@@ -347,6 +350,33 @@ async function enforcement(main) {
       ${card('Tools denied', 'What the gates actually blocked.', '<div id="t-tools"></div>')}
     </div>
 
+    ${t.arm ? `<div class="callout">
+      <b>${num(t.arm)} turns armed the correction gate, and ${num(t.correction_denials)} of them
+      refused a call.</b>
+      An arming is not a denial. The gate arms from the user's own prompt, so the row is written
+      whenever the user corrects the agent, and the agent usually writes the lesson before it
+      reaches a gated tool. ${num(t.arm_repeats)} armings matched a stored lesson, which raises
+      the exit to a refinement plus a new rule. Read the contest rate on these fires, not the
+      precision claimed in <code>docs/scope-correction-armed-gate.md</code>. One agent wrote both
+      the corpus and the markers there, so the live rate is the only honest number.
+    </div>` : ''}
+
+    <div class="grid cols-2" style="margin-top:1rem">
+      <section class="card">
+        <h2>Which markers arm</h2>
+        <p class="note">${num(t.arm_markers_fired)} correction markers have ever matched a real
+          prompt. The marker list is longer than this, and the rest are untested rather than
+          proven. A marker that draws most of the armings is carrying the list, so read its
+          sentences before you trust the total. The count is not hardcoded here, because a
+          number in two places drifts.</p>
+        <div id="c-arm"></div>
+      </section>
+      ${card('Corrections the user made', `Each arming with the sentence that matched and the
+        lesson it repeats. A blank lesson means the ladder scored a first offence, which it also
+        does when a stored lesson's trigger is too long for one sentence to cover.`,
+        '<div id="t-arm"></div>')}
+    </div>
+
     <div class="grid" style="margin-top:1rem">
       ${card('Contested fires', `Every contest with the sentence that triggered it. An apology
         <em>denial</em> does not record its sentence — only a contest does — so this is the only
@@ -364,6 +394,7 @@ async function enforcement(main) {
     { key: 'comply', label: 'Comply', num: true },
     { key: 'adjudication', label: 'Contest', num: true },
     { key: 'would_deny', label: 'Would deny (audit)', num: true },
+    { key: 'arm', label: 'Armed', num: true },
   ], { sortBy: 'day', desc: true }));
 
   barsH(document.getElementById('c-rules'), safeLabels(audit.rule_fires),
@@ -394,6 +425,21 @@ async function enforcement(main) {
     { key: 'tool', label: 'Tool' },
     { key: 'denials', label: 'Denials', num: true },
   ], { sortBy: 'denials', desc: true });
+
+  barsH(document.getElementById('c-arm'), (audit.arm_markers || []).map(
+    (r) => ({ ...r, marker: esc(r.marker) })), { label: 'marker', value: 'armings' });
+
+  document.getElementById('t-arm').innerHTML = (audit.armings || []).length
+    ? table(audit.armings, [
+      { key: 'ts', label: 'When', render: (r) => esc(shortDate(r.ts)) },
+      { key: 'flagged', label: 'What the user said', render: (r) => esc(r.flagged) },
+      { key: 'marker', label: 'Marker', render: (r) => `<code>${esc(r.marker || '')}</code>` },
+      { key: 'repeat_of', label: 'Repeats', render: (r) => (r.repeat_of
+        ? `<a class="id" href="#/curate?lesson=${encodeURIComponent(r.repeat_of)}">${esc(r.repeat_of)}</a>`
+        : status('good', 'first')) },
+      { key: 'coverage', label: 'Coverage', num: true, render: (r) => pct(r.coverage, 0) },
+    ], { sortBy: 'ts', desc: true })
+    : '<div class="empty">No corrections recorded.</div>';
 
   document.getElementById('t-adj').innerHTML = audit.adjudications.length
     ? audit.adjudications.slice().reverse().map((a) => `<div class="entry">

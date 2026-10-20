@@ -43,7 +43,7 @@ Session 2: LLM has no memory of Session 1
 ### What this is NOT:
 
 - Not "AI that learns" - lessons are added explicitly
-- Not self-improving in the strong sense - the system never authors or rewrites its own knowledge. One loop IS automatic: the apology gate detects acknowledged failure in the assistant's own words and refuses every tool call until a lesson is written. Capture is forced; content is still authored.
+- Not self-improving in the strong sense - the system never authors or rewrites its own knowledge. Two loops ARE automatic. The apology gate detects acknowledged failure in the assistant's own words and refuses every tool call until a lesson is written. The correction gate reads your own prompt for a correction and does the same, which is the half the assistant cannot reword past. Capture is forced; content is still authored.
 - Not magic - it's structured context injection with good tooling
 
 **Honest framing:** This is a persistent knowledge store with semantic search, workflow orchestration, and proactive reminders. The value is *continuity* - accumulated guidance that shapes LLM behavior across sessions.
@@ -596,7 +596,7 @@ rule in MGCP that holds is a tool refusal. The rest is advice.
 |------|-------|------|--------------|
 | `session-init.py` | SessionStart | advisory | Adds the start-of-session checklist (`read_soliloquy`, `get_project_context`, `query_lessons`) and the rules for running a workflow. Reports three problems if it finds them: hook files named in `settings.json` that no longer exist, maintenance jobs past their due session, and a high rate of contested apology-gate blocks. |
 | `user-prompt-dispatcher.py` | UserPromptSubmit | advisory | Puts a clock on the first line of every turn, applies the keyword rules from `intent_config.json`, repeats the short routing block, delivers scheduled reminders, and resets the per-message state that the enforcing hook reads. |
-| `pre-tool-dispatcher.py` | PreToolUse | **enforcing** | The only hook that can refuse a tool call. It reads the rules in `~/.mgcp/enforcement_rules.json` and also carries the apology gate. Any error in reading a rule allows the call, because this is a net and not a tripwire. |
+| `pre-tool-dispatcher.py` | PreToolUse | **enforcing** | The only hook that can refuse a tool call. It reads the rules in `~/.mgcp/enforcement_rules.json` and also carries the apology gate and the correction gate. Any error in reading a rule allows the call, because this is a net and not a tripwire. |
 | `post-tool-dispatcher.py` | PostToolUse | advisory | Records every tool name for the enforcing hook to read. Edit and Write start a knowledge-capture prompt. Bash output is checked for known error patterns. |
 | `mgcp-precompact.py` | PreCompact | advisory | Reminds the model to save context and write a journal entry before the conversation is compressed. |
 
@@ -804,7 +804,7 @@ failure is written down. The trigger is automatic and the capture is enforced.
 The model still writes the content, and nothing checks whether the note is any
 good. Two risks are accepted on purpose. Word matching can be avoided by
 rewording, and a rule about apologies could teach the model to stop apologising
-rather than to learn. We built and then removed a version that judged meaning
+rather than to learn. The correction gate below answers the first of those two. We built and then removed a version that judged meaning
 instead of words. It scored worse than the word patterns in both directions on a
 labelled set agreed in advance, because the model it used compares subjects and
 not speech acts. The numbers are in
@@ -817,6 +817,64 @@ The principle transfers beyond MGCP. You do not need a perfect classifier if you
 can require the agent to state a verdict that someone can audit later. Detection
 stays cheap and imperfect, the judgment is recorded, and only a person can
 override it.
+
+### The correction gate
+
+The first risk above came true. The operator caught the model conceding an error
+in a long sentence that none of the seven patterns matched, on two machines.
+Nothing in the log showed it, because a gate that does not fire writes no
+record.
+
+The answer is not a better matcher.
+[docs/apology-gate-what-worked.md](docs/apology-gate-what-worked.md) records five
+attempts to widen detection over the model's own prose, and four of them failed.
+A matcher that reads text the model writes is a matcher the model can route
+around. So the trigger moved to text the model cannot write, which is your
+prompt.
+
+`UserPromptSubmit` runs 22 word patterns over your message. They cover broken
+instructions, fault attribution, repetition, and requests to undo. A hit arms
+the gate for that turn and appends an `arm` record to the audit log with the
+pattern and the sentence. `PreToolUse` then refuses tool calls until the turn
+pays for it. Payment is `add_lesson` or `refine_lesson`, because a correction
+about a rule that already exists is an edit and not new knowledge. A false
+arming costs one call to `adjudicate_apology_gate`, the same contest exit the
+apology gate uses.
+
+A correction that repeats a stored note costs more. The hook ranks your sentence
+against the trigger of every stored note and treats 40% word coverage as a
+repeat. A repeat needs `refine_lesson` and `add_enforcement_rule`, because the
+note was already there and the behaviour happened anyway. Prose has been tried.
+
+The line between a correction and a redirect was drawn before the patterns were
+written. "Use sqlite instead" chooses between options that were open, and arms
+nothing. "I told you to use sqlite" reports a broken instruction, and owes a
+write.
+
+Three limits, stated plainly:
+
+- The gate arms on about one real turn in 28. That was measured over 1,362 of
+  the operator's own past prompts, as counts only, with no prompt text printed.
+- The repeat test under-fires. 19% of stored notes have a trigger too long for
+  one sentence to cover 40% of it, so about two in five real repeats ask for a
+  new note instead of a refinement and a rule. The threshold is not retuned yet.
+  The `arm` records are the first real data a calibration could use, and tuning
+  a threshold on one example is how the earlier attempts failed.
+- The regression corpus is authored, and it scores 1.000 on both recall and
+  precision. Read that as close to worthless. One agent wrote the corpus and
+  then wrote the patterns against it. The live rate of contested fires is the
+  honest test.
+
+`"correction_gate": false` in `~/.mgcp/config.json` turns the arming off and
+leaves every other gate alone. The bar for keeping the gate, and the conditions
+for dropping it, were written down before any measurement, in
+[docs/scope-correction-armed-gate.md](docs/scope-correction-armed-gate.md).
+
+Phrasings the patterns miss are recorded rather than learned. When the model's
+own words concede an error and no pattern matched your prompt, the pair is
+appended to `~/.mgcp/correction_candidates.jsonl`. Nothing is promoted
+automatically, because a detector that edits its own patterns is a detector
+nobody can review.
 
 ### Intents compile to portable skills
 

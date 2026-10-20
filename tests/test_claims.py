@@ -56,6 +56,7 @@ CLAUDE_MD = REPO / "CLAUDE.md"
 LEDGER = REPO / "docs" / "CAPABILITIES.md"
 HOOK_TEMPLATES = SRC / "hook_templates"
 PRE_TOOL_HOOK = HOOK_TEMPLATES / "pre-tool-dispatcher.py"
+PROMPT_HOOK = HOOK_TEMPLATES / "user-prompt-dispatcher.py"
 
 # The operator's real install, NOT the sandbox conftest points MGCP_DATA_DIR
 # at. These rows are graded against the store that has the history; they are
@@ -947,7 +948,7 @@ def test_C31_readme_apology_gate_description_matches_the_shipped_hook():
     """
     readme = README.read_text()
     section = readme[
-        readme.index("### The apology gate"):readme.index("### Intents compile to portable skills")
+        readme.index("### The apology gate"):readme.index("### The correction gate")
     ]
 
     hook_ns: dict = {}
@@ -974,6 +975,47 @@ def test_C31_readme_apology_gate_description_matches_the_shipped_hook():
     )
     assert "MGCP_BYPASS:apology" in section
     assert hook_ns["APOLOGY_BYPASS_SCOPE"] == "apology"
+
+
+def test_C36_readme_correction_gate_description_matches_the_shipped_hooks():
+    """The README documents the correction gate with numbers. Each number is
+    pinned to the constant it describes.
+
+    C31 pins the apology gate's prose the same way. This gate spans two hooks,
+    so the arming source and the exits are checked separately: the markers and
+    the repeat floor live in the prompt hook, and the tools that pay live in
+    the enforcing hook.
+    """
+    readme = README.read_text()
+    section = readme[
+        readme.index("### The correction gate"):readme.index("### Intents compile to portable skills")
+    ]
+
+    prompt_hook: dict = {}
+    exec(compile(PROMPT_HOOK.read_text(), str(PROMPT_HOOK), "exec"), prompt_hook)
+    markers = prompt_hook["CORRECTION_MARKERS"]
+    assert len(markers) == 22, (
+        f"hook has {len(markers)} correction markers; README says 22. Update both together."
+    )
+    assert "22 word patterns" in section
+
+    floor = prompt_hook["REPEAT_COVERAGE_FLOOR"]
+    assert floor == 0.4, f"repeat floor is {floor}; README says 40% word coverage"
+    assert "40% word coverage" in section
+
+    # The kill switch the README promises has to be the key the hook reads.
+    assert '"correction_gate": false' in section
+    assert '"correction_gate"' in PROMPT_HOOK.read_text()
+
+    hook_ns: dict = {}
+    exec(compile(PRE_TOOL_HOOK.read_text(), str(PRE_TOOL_HOOK), "exec"), hook_ns)
+    assert hook_ns["CORRECTION_BYPASS_SCOPE"] == "correction"
+    short = {t.split("__")[-1] for t in hook_ns["CORRECTION_WRITE_TOOLS"]}
+    assert short == {"add_lesson", "refine_lesson"}, short
+    repeat = {t.split("__")[-1] for t in hook_ns["CORRECTION_REPEAT_TOOLS"]}
+    assert repeat == {"refine_lesson", "add_enforcement_rule"}, repeat
+    for tool in short | repeat:
+        assert f"`{tool}`" in section, f"README does not name {tool} as an exit"
 
 
 def test_every_store_honours_MGCP_DATA_DIR(monkeypatch, tmp_path):

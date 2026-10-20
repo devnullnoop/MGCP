@@ -7,6 +7,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: the gate arms from the user's prompt
+
+Hook payload 26. Net +457 source lines across the two hooks.
+
+- **The apology gate was bypassed by rewording, twice.** It reads the
+  assistant's own text, and the assistant chooses that text. One caught
+  instance was a long concession that none of the seven patterns matched. A
+  gate that does not fire writes no audit row, so the log could not show the
+  bypass even once.
+- **The arming source changed, not the matcher.**
+  [docs/apology-gate-what-worked.md](docs/apology-gate-what-worked.md) records
+  five attempts to widen detection over assistant prose and four of them
+  failed, including a semantic tier, an NLI tier, and a quote stripper that
+  silently disabled `you're right`. The user's prompt is text the agent cannot
+  author, so the bypass closes by construction.
+- **22 markers run in UserPromptSubmit.** A hit writes `turn_correction` to
+  `workflow_state.json` and one `arm` row to `gate_audit.jsonl` with the marker
+  and the sentence. The record is cleared and re-armed every turn, like the
+  adjudication record, because a debt that outlived its turn would measure its
+  own satisfaction from the wrong prompt.
+- **`refine_lesson` now pays, in both gates.** A correction about a rule that
+  already exists is an edit. The lesson `gate-comply-exit-forces-add-over-refine`
+  records the near-duplicate the old exit forced.
+- **A repeat costs two calls.** The hook ranks the correction against stored
+  lesson triggers with stdlib `sqlite3`, and 40% coverage of a trigger's words
+  counts as a repeat. The exit then needs `refine_lesson` and
+  `add_enforcement_rule`, because the lesson was there and the behaviour
+  happened anyway. Satisfaction is read from the transcript and never from
+  `turn_tools_called`, which is shared and agent-writable.
+- **The repeat test under-fires, and the figure is published.** Over 325 live
+  lessons, 19% carry a trigger too long for one sentence to cover 40% of its
+  words, so about two in five real repeats score as a first offence. The
+  measure is not retuned yet. Tuning a threshold on the one example in front of
+  you is how the earlier attempts failed, and the `arm` rows are the first real
+  data a calibration could use.
+- **Missed markers are logged, not learned.** `correction_candidates.jsonl`
+  collects the pairs where assistant prose conceded an error and no marker
+  matched the prompt. Promotion stays a human decision, because a detector that
+  edits its own patterns is a detector nobody can review.
+- **The arming rate is 3.6% of 1,362 real prompts**, which is about one turn in
+  28, measured as counts with no prompt text printed. The harness PII
+  classifier refused a bulk print of real prompts and that refusal was
+  honoured. The authored regression corpus scores 1.000 on recall and
+  precision, and that is worth little, because one agent wrote the corpus and
+  then wrote the markers against it.
+- `"correction_gate": false` in `~/.mgcp/config.json` turns the arming off. The
+  switch is read in the arming hook and nowhere else, because no armed state
+  means no denial, so a second copy could only disagree with itself.
+- The Enforcement view shows the armings, which markers fire, and the lesson
+  each correction repeats. `/api/gate-audit` carries the `arm` event, and an
+  arming is never counted as a denial.
+- The drop criteria were written before the measurements, in
+  [docs/scope-correction-armed-gate.md](docs/scope-correction-armed-gate.md): a
+  contest rate at or above 0.30 over 20 or more `arm` rows, or the operator
+  saying it is annoying. The second condition is first class.
+
 ### Added: a finding you can act on
 
 Hook payload 25.

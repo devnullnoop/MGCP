@@ -1308,6 +1308,47 @@ async def get_lesson_effectiveness() -> list[dict[str, Any]]:
     return out
 
 
+def _arm_rows(armings: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """The most recent armings, as the dashboard reads them."""
+    return [
+        {"ts": r.get("ts"), "marker": r.get("pattern"),
+         "flagged": (r.get("flagged_sentence") or "")[:400],
+         "repeat_of": r.get("repeat_of") or "",
+         "coverage": r.get("coverage")}
+        for r in armings[-limit:]
+    ]
+
+
+def _correction_summary(rows: list[dict[str, Any]], limit: int) -> dict[str, Any]:
+    """What the correction gate contributes to the audit log.
+
+    This lives outside `get_gate_audit` because that function is already over
+    the complexity limit, and the ratchet refuses a commit that makes an
+    over-limit function worse. The grouping is sound on its own: an `arm` row
+    is the only event in the log that is not friction, and the only one that
+    records what the user typed.
+    """
+    armings = [r for r in rows if r.get("event") == "arm"]
+    markers: dict[str, int] = {}
+    for row in armings:
+        marker = row.get("pattern") or "unknown"
+        markers[marker] = markers.get(marker, 0) + 1
+    return {
+        "totals": {
+            "correction_denials": sum(
+                1 for r in rows
+                if r.get("event") == "deny" and r.get("gate") == "correction"),
+            "arm": len(armings),
+            "arm_repeats": sum(1 for r in armings if r.get("repeat_of")),
+            "arm_markers_fired": len(markers),
+        },
+        "arm_markers": [{"marker": k, "armings": v}
+                        for k, v in sorted(markers.items(),
+                                           key=lambda kv: -kv[1])],
+        "armings": _arm_rows(armings, limit),
+    }
+
+
 @app.get("/api/gate-audit")
 async def get_gate_audit(limit: int = 400) -> dict[str, Any]:
     """Enforcement activity: what fired, what it cost, what was contested.
@@ -1317,6 +1358,13 @@ async def get_gate_audit(limit: int = 400) -> dict[str, Any]:
     every figure below. A rule that would have refused 40 commits and a rule
     that refused one commit are different facts, and one number holding both
     would decide the promote-or-retune call on a figure nobody can read back.
+
+    An `arm` row is the third kind of thing in this log, and it is not
+    friction. The correction gate arms from the user's prompt, so the row is
+    written when the user corrects the agent, whether or not the gate then
+    refused anything. Arming is the only event here that records what the
+    user typed, and it carries the marker that matched, so the markers that
+    never fire are visible rather than assumed to work.
     """
     await ensure_initialized()
     rows = _read_gate_audit()
@@ -1324,6 +1372,7 @@ async def get_gate_audit(limit: int = 400) -> dict[str, Any]:
     projections = [r for r in rows if r.get("event") == "would_deny"]
     complies = [r for r in rows if r.get("event") == "comply"]
     adjudications = [r for r in rows if r.get("event") == "adjudication"]
+    correction = _correction_summary(rows, limit)
 
     rule_fires = _tally_rules(denials)
     rule_would_fire = _tally_rules(projections)
@@ -1338,7 +1387,7 @@ async def get_gate_audit(limit: int = 400) -> dict[str, Any]:
             continue
         slot = per_day.setdefault(day, {"day": day, "deny": 0, "would_deny": 0,
                                         "comply": 0, "adjudication": 0,
-                                        "human_bypass": 0})
+                                        "arm": 0, "human_bypass": 0})
         event = r.get("event")
         if event in slot:
             slot[event] += 1
@@ -1358,6 +1407,7 @@ async def get_gate_audit(limit: int = 400) -> dict[str, Any]:
             "human_bypass": sum(1 for r in rows if r.get("event") == "human_bypass"),
             "apology_denials": sum(1 for r in denials if r.get("gate") == "apology"),
             "rule_denials": sum(1 for r in denials if r.get("gate") == "rules"),
+            **correction["totals"],
             "sessions_affected": len({r.get("session_id") for r in denials if r.get("session_id")}),
         },
         "rule_fires": [{"rule": k, "fires": v}
@@ -1367,6 +1417,8 @@ async def get_gate_audit(limit: int = 400) -> dict[str, Any]:
                                                key=lambda kv: -kv[1])],
         "tools_denied": [{"tool": k, "denials": v}
                          for k, v in sorted(tools.items(), key=lambda kv: -kv[1])],
+        "arm_markers": correction["arm_markers"],
+        "armings": correction["armings"],
         "per_day": [per_day[d] for d in sorted(per_day)],
         "adjudications": [
             {"ts": r.get("ts"), "verdict": r.get("verdict"),

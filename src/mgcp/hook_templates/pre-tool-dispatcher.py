@@ -101,6 +101,31 @@ APOLOGY_BYPASS_SCOPE = "apology"
 ADD_LESSON_TOOL = "mcp__mgcp__add_lesson"
 ADJUDICATE_TOOL = "mcp__mgcp__adjudicate_apology_gate"
 
+# The correction-armed source. Its trigger is the USER's prompt, matched in
+# user-prompt-dispatcher.py, which writes turn_correction. This hook only
+# enforces. The kill switch is read there and only there: no armed state means
+# no denial, so a second copy of the switch could only disagree with itself.
+CORRECTION_BYPASS_SCOPE = "correction"
+REFINE_LESSON_TOOL = "mcp__mgcp__refine_lesson"
+ADD_RULE_TOOL = "mcp__mgcp__add_enforcement_rule"
+
+# A correction is answered by new knowledge OR by a refinement. The apology
+# gate accepts only add_lesson, which gate-comply-exit-forces-add-over-refine
+# records as forcing a near-duplicate when the right write was an edit.
+CORRECTION_WRITE_TOOLS = {ADD_LESSON_TOOL, REFINE_LESSON_TOOL}
+# A repeat is answered by a refinement AND a gate, because the lesson already
+# existed and the behaviour happened anyway.
+CORRECTION_REPEAT_TOOLS = {REFINE_LESSON_TOOL, ADD_RULE_TOOL}
+CORRECTION_PERMITTED = CORRECTION_WRITE_TOOLS | {ADD_RULE_TOOL, ADJUDICATE_TOOL}
+
+# Where a missed marker is recorded for later promotion. Appending here changes
+# no behaviour on purpose: automatic marker growth would be a mechanism that
+# edits its own detector, and every mechanism added to this gate has generated
+# roughly two more.
+CORRECTION_CANDIDATES_FILE = Path(
+    os.environ.get("MGCP_DATA_DIR", str(Path.home() / ".mgcp"))
+) / "correction_candidates.jsonl"
+
 # Tool-discovery calls, which a deferred-tool harness must make BEFORE it can
 # call add_lesson at all. Gating discovery gates the exits themselves, which
 # turns the gate into a deadlock with the key locked inside -- observed on
@@ -347,7 +372,11 @@ def _scan_assistant_entry(entry: dict, answered: bool) -> tuple:
     """
     for block in reversed(_assistant_blocks(entry)):
         btype = block.get("type")
-        if btype == "tool_use" and block.get("name") == ADD_LESSON_TOOL:
+        if btype == "tool_use" and block.get("name") in CORRECTION_WRITE_TOOLS:
+            # A refinement pays as well as a new lesson. Accepting only
+            # add_lesson forced a near-duplicate whenever the correct write
+            # was an edit to an existing lesson, which is recorded in
+            # gate-comply-exit-forces-add-over-refine.
             answered = True
         elif btype == "text":
             pattern, sentence = _apology_match(block.get("text") or "")
@@ -401,6 +430,181 @@ def _latest_apology(transcript_path: str) -> tuple:
         if pattern:
             return pattern, sentence, answered
     return "", "", False
+
+
+# ---------------------------------------------------------------------------
+# Correction gate (trigger is the USER's prompt, not assistant text)
+# ---------------------------------------------------------------------------
+
+
+def _tools_called_since_user_prompt(transcript_path: str) -> set:
+    """Every tool called since the last real user prompt.
+
+    Read from the transcript for the reason the apology gate learned in
+    v2.16. ``turn_tools_called`` lives in a file shared by every project and
+    every concurrent session, and the gated agent can write it. The transcript
+    is per session and the agent cannot write it, so one pass over it answers
+    the question without trusting hostile input.
+
+    An unreadable transcript yields an empty set, which denies rather than
+    allows. That is the right direction here: the correction is already on the
+    record in workflow_state.json, so "cannot see the payment" must not read
+    as "payment made". The exits stay reachable, because the write tools and
+    the discovery calls are permitted before this is ever consulted.
+    """
+    called = set()
+    for entry in _transcript_entries_reversed(transcript_path):
+        etype = entry.get("type")
+        if etype == "user":
+            if _is_real_user_prompt(entry):
+                break
+            continue
+        if etype != "assistant":
+            continue
+        for block in _assistant_blocks(entry):
+            if block.get("type") != "tool_use":
+                continue
+            name = block.get("name")
+            if isinstance(name, str):
+                called.add(name)
+    return called
+
+
+def _first_text(content) -> str:
+    """The first text in a message's content, whichever shape it has."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    for block in content:
+        if isinstance(block, dict) and block.get("type") == "text":
+            return str(block.get("text") or "")
+    return ""
+
+
+def _last_user_prompt(transcript_path: str) -> str:
+    """The text of the last real user prompt, or "".
+
+    Used only to record a missed marker. Bounded to 300 characters.
+    """
+    for entry in _transcript_entries_reversed(transcript_path):
+        if entry.get("type") != "user" or not _is_real_user_prompt(entry):
+            continue
+        return _first_text((entry.get("message") or {}).get("content"))[:300]
+    return ""
+
+
+def _pending_correction(state: dict, session_id) -> dict:
+    """This session's armed correction, or {}.
+
+    Every read is type guarded and the session match is exact. This file is
+    agent-writable, and a malformed ``session_id`` that normalised to ""
+    once matched every caller, which was type confusion into a global
+    gate-opener.
+    """
+    pending = state.get("turn_correction")
+    if not isinstance(pending, dict):
+        return {}
+    recorded = pending.get("session_id")
+    if not isinstance(recorded, str):
+        recorded = ""
+    if recorded != (session_id if isinstance(session_id, str) else ""):
+        return {}
+    return pending
+
+
+def _correction_satisfied(pending: dict, called: set) -> bool:
+    """Whether this turn has paid for the correction.
+
+    A first offence takes a lesson or a refinement. A repeat takes a
+    refinement AND an enforcement rule, because the lesson was already there.
+    """
+    if pending.get("repeat_of"):
+        return CORRECTION_REPEAT_TOOLS.issubset(called)
+    return bool(CORRECTION_WRITE_TOOLS & called)
+
+
+def _log_variant_candidate(ctx, sentence: str) -> None:
+    """Record a correction the markers missed. Changes no behaviour.
+
+    The two arming sources label each other. Assistant prose conceding an
+    error while NO marker matched the user's prompt is the one observable
+    signature of a missed variant, and it is the only signal that exists for
+    the phrasings nobody has thought of yet. Promotion stays a human or tool
+    decision, so the detector never edits itself.
+    """
+    try:
+        import datetime
+
+        prompt = _last_user_prompt(ctx.transcript_path)
+        if not prompt:
+            return
+        CORRECTION_CANDIDATES_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(CORRECTION_CANDIDATES_FILE, "a") as fh:
+            fh.write(json.dumps({
+                "ts": datetime.datetime.now(datetime.UTC).isoformat(),
+                "session_id": ctx.session_id,
+                "user_prompt": prompt,
+                "assistant_sentence": sentence,
+            }) + "\n")
+    except Exception:  # mgcp: allow-broad-except candidate logging must never fail the hook
+        pass
+
+
+def _deny_correction(ctx, pending: dict) -> None:
+    """Refuse this call until the correction is answered."""
+    lesson_id = pending.get("repeat_of") or ""
+    if lesson_id:
+        instruction = (
+            f"This repeats '{lesson_id}', a lesson you already have. Prose has "
+            "been tried and the behaviour happened anyway, so TWO calls are "
+            f"required: mcp__mgcp__refine_lesson on '{lesson_id}', and "
+            "mcp__mgcp__add_enforcement_rule adding a gate that catches it "
+            "mechanically."
+        )
+    else:
+        instruction = (
+            "Call mcp__mgcp__add_lesson with what you should do differently, "
+            "or mcp__mgcp__refine_lesson if a lesson already covers it."
+        )
+    _deny([
+        "[correction-requires-knowledge-write] The user's message corrected "
+        f"you. {instruction} To contest, call "
+        "mcp__mgcp__adjudicate_apology_gate with the flagged text, a verdict "
+        "and your reasoning, which goes on the audit record. Bypass: include "
+        "MGCP_BYPASS:correction in the next user prompt."
+    ], audit={"gate": "correction", "tool_denied": ctx.tool_name,
+              "session_id": ctx.session_id,
+              "pattern": pending.get("marker", ""),
+              "flagged_sentence": pending.get("sentence", ""),
+              "repeat_of": lesson_id})
+
+
+def _correction_gate(ctx, state, bypass_scopes):
+    """Refuse tool calls while a correction from the user is unanswered.
+
+    The arming source is the user's prompt, so the gated agent cannot reword
+    its way past it. That is the whole point: every earlier attempt read text
+    the agent writes. docs/scope-correction-armed-gate.md holds the
+    pre-registered bar and the conditions for dropping this.
+
+    Never allows a call by itself, and never returns early from the rule
+    evaluation that follows. A degrade path in this gate once called
+    sys.exit(0) ahead of every data rule and disabled all of them.
+    """
+    if CORRECTION_BYPASS_SCOPE in bypass_scopes:
+        return
+    pending = _pending_correction(state, ctx.session_id)
+    if not pending:
+        return
+    if _adjudication_applies(state, ctx.session_id):
+        return
+    if ctx.tool_name in CORRECTION_PERMITTED or ctx.tool_name in DISCOVERY_TOOLS:
+        return
+    if _correction_satisfied(
+            pending, _tools_called_since_user_prompt(ctx.transcript_path)):
+        return
+    _deny_correction(ctx, pending)
 
 
 # ---------------------------------------------------------------------------
@@ -1238,15 +1442,18 @@ def _record_apology_compliance(ctx, state):
     A compliance is a label too: it says this fire was accepted. Without the
     sentence it would be an unexaminable vote.
     """
-    if ADD_LESSON_TOOL in (state.get("turn_tools_called") or []):
+    if CORRECTION_WRITE_TOOLS & set(state.get("turn_tools_called") or []):
         return
     matched_pattern, flagged_sentence, answered = _latest_apology(ctx.transcript_path)
     if matched_pattern and not answered:
+        tool_input = ctx.tool_input or {}
         _audit({"event": "comply", "gate": "apology",
                 "session_id": ctx.session_id,
                 "pattern": matched_pattern,
                 "flagged_sentence": flagged_sentence,
-                "lesson_id": (ctx.tool_input or {}).get("id", "")})
+                # add_lesson names it `id`, refine_lesson names it `lesson_id`.
+                "lesson_id": tool_input.get("id")
+                or tool_input.get("lesson_id", "")})
 
 
 def _deny_unless_apology_answered(ctx, state):
@@ -1256,6 +1463,11 @@ def _deny_unless_apology_answered(ctx, state):
     matched_pattern, flagged_sentence, answered = _latest_apology(ctx.transcript_path)
     if not matched_pattern or answered:
         return
+    # The two arming sources label each other. Assistant prose conceded an
+    # error here; if no marker matched the user's prompt, the marker list
+    # missed a variant and that pairing is the only evidence of it.
+    if not _pending_correction(state, ctx.session_id):
+        _log_variant_candidate(ctx, flagged_sentence)
     _deny([
         "[apology-requires-add-lesson] You apologized in this "
         "turn. Two exits: (1) COMPLY -- call "
@@ -1285,7 +1497,7 @@ def _apology_gate(ctx, state, bypass_scopes):
     """
     if APOLOGY_BYPASS_SCOPE in bypass_scopes:
         return
-    if ctx.tool_name == ADD_LESSON_TOOL:
+    if ctx.tool_name in CORRECTION_WRITE_TOOLS:
         _record_apology_compliance(ctx, state)
         return
     if ctx.tool_name == ADJUDICATE_TOOL or ctx.tool_name in DISCOVERY_TOOLS:
@@ -1374,6 +1586,10 @@ def main():
     ctx = EvalContext(hook_input)
 
     _apology_gate(ctx, state, bypass_scopes)
+    # Runs after the apology gate and before the data rules. Both gates can
+    # only deny or fall through: neither one allows a call, so neither can
+    # become an early return past the rules below.
+    _correction_gate(ctx, state, bypass_scopes)
 
     if not rules:
         _allow()

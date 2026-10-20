@@ -32,6 +32,262 @@ STATE_FILE = Path(
 )
 
 
+# ---------------------------------------------------------------------------
+# Correction arming
+# ---------------------------------------------------------------------------
+#
+# The apology gate reads the assistant's own prose, so the assistant chooses
+# the text the gate reads. It can concede an error in wording the pattern list
+# does not match, and nothing is captured. That bypass was observed twice.
+#
+# This source reads the USER's prompt instead. The assistant cannot author
+# that text, so the bypass closes by construction. The user does not evade the
+# gate either, which is why recall over this text is a tractable problem at
+# all. See docs/scope-correction-armed-gate.md for the pre-registered bar.
+#
+# The markers are a FLAT phrase list on purpose. Five attempts to be clever
+# about assistant prose are recorded in docs/apology-gate-what-worked.md, and
+# one of them silently disabled the canonical trigger by adding a quote
+# stripper. Every guard added to a matcher is a new place for it to be wrong,
+# and matcher bugs are silent. Where a phrase is ambiguous it is dropped or
+# narrowed, never wrapped in a condition.
+CORRECTION_GATE_ENV = "MGCP_CORRECTION_GATE"
+
+# Deliberately excluded after measurement, each for a named reason:
+#   r"\bwhy did you\b"     also matches "why did you choose X over Y", a
+#                          question about prior work. "why did you delete
+#                          that" still arms through the you+verb marker.
+#   r"\bwrong\b"           also matches "find what's wrong with the rebuild",
+#                          a new task. Only "that's wrong" is kept.
+#   r"\bstop\."            20 hits on the real corpus and redundant: its
+#                          positive also matches "making it worse".
+#   r"\bagain\b"           also matches "run it again". Only "again?" is kept.
+# "revert" and "second time" were narrowed rather than dropped, because each
+# was the only marker covering its positive.
+CORRECTION_MARKERS = [
+    r"\byou (?:just )?(?:broke|forgot|missed|ignored|skipped|deleted?|removed?|lost)\b",
+    r"\byou did ?n[o']?t\b",
+    r"\byou (?:were|was) supposed to\b",
+    r"\byou keep\b",
+    r"\bi (?:told|asked) you\b",
+    r"\bdid ?n[o']?t i (?:say|tell|ask)\b",
+    r"\bcaught you\b",
+    r"\bthat'?s not what\b",
+    r"\bnot what i (?:asked|said|wanted)\b",
+    r"\bthat'?s wrong\b",
+    r"\bthis is (?:wrong|incorrect)\b",
+    r"\bnope\b",
+    r"\bagain\?",
+    r"\bsame mistake\b",
+    r"\b(?:second|third) time you\b",
+    r"\bhow many times\b",
+    r"\brevert (?:that|it|this)\b",
+    r"\bput it back\b",
+    r"\bmaking it worse\b",
+    r"\bwtf\b",
+    r"\bffs\b",
+    r"\bdammit\b",
+]
+
+# Copied from data_ops.trigger_words rather than imported: this hook is
+# stdlib-only and must not import mgcp. tests/test_correction_gate.py asserts
+# the two tokenizers agree on a fixture set, because a second copy is a copy
+# that drifts.
+_TRIGGER_NOISE = frozenset({
+    "a", "an", "the", "to", "of", "in", "on", "for", "and", "or", "is", "are",
+    "be", "it", "this", "that", "with", "when", "your", "you", "not", "do",
+    "if", "as", "at", "by", "any", "use", "new", "all", "before", "after",
+})
+MIN_SHARED_TRIGGER_WORDS = 2
+
+# The least share of a lesson's trigger words the correction must cover before
+# the correction counts as a REPEAT of that lesson. 0.4 is the floor
+# data_ops.DEFAULT_TRIGGER_OVERLAP uses, so one number governs both.
+#
+# The MEASURE differs and the difference is deliberate. find_duplicates scores
+# intersection over union, which is right for two triggers of similar length.
+# A correction is a sentence and a trigger is a few words, so a union
+# denominator would put every real repeat near zero. This asks how much of the
+# TRIGGER the correction covers, which is the question that matters here.
+REPEAT_COVERAGE_FLOOR = 0.4
+
+
+def _reset_turn_gates(state: dict, prompt: str, session_id: str) -> None:
+    """Reset both gate records that live for exactly one turn.
+
+    The adjudication verdict and the armed correction have the same lifetime,
+    so they are cleared in one place. Arming is recorded with its marker and
+    its sentence, because a gate that can refuse work must record what it saw,
+    and the earlier gate's own precision could not be computed from its log.
+
+    Nothing here may fail the prompt hook. A dead UserPromptSubmit costs the
+    clock, the routing block and every reminder.
+    """
+    # v2.11: an adjudication only ever opens the gate for ITS turn.
+    state.pop("turn_apology_adjudication", None)
+    try:
+        pending = arm_correction(state, prompt, session_id)
+        if not pending:
+            return
+        _audit_event({
+            "event": "arm",
+            "gate": "correction",
+            "session_id": session_id,
+            "pattern": pending["marker"],
+            "flagged_sentence": pending["sentence"],
+            "repeat_of": pending["repeat_of"],
+            "coverage": pending["coverage"],
+        })
+    except Exception:  # noqa: BLE001  # mgcp: allow-broad-except arming must never fail the prompt hook
+        pass
+
+
+def _audit_event(event: dict) -> None:
+    """Append one row to the gate audit log. Fails silently.
+
+    The audit log is the highest-value part of this gate's history: it turned
+    "something feels wrong" into a diagnosis in about ninety seconds on the
+    day it shipped. Losing a row must never change what the hook does.
+    """
+    try:
+        import datetime as _dt
+
+        event["ts"] = _dt.datetime.now(_dt.UTC).isoformat()
+        audit_path = Path(
+            os.environ.get("MGCP_DATA_DIR", str(Path.home() / ".mgcp"))
+        ) / "gate_audit.jsonl"
+        audit_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(audit_path, "a") as f:
+            f.write(json.dumps(event) + "\n")
+    except Exception:  # noqa: BLE001  # mgcp: allow-broad-except the audit must never fail the hook it records
+        pass
+
+
+def correction_gate_enabled() -> bool:
+    """False when the operator has switched this arming source off.
+
+    Two ways to switch it off, and the FILE is the one that matters.
+    ``MGCP_CORRECTION_GATE=0`` serves tests. The operator's switch is
+    ``"correction_gate": false`` in ``~/.mgcp/config.json``, because the LLM
+    client starts this hook and an ``export`` in a shell never reaches it.
+    That is the same reason ``qdrant_url`` lives in a file.
+
+    The switch is read HERE and nowhere else. No armed state means no denial,
+    so the enforcing hook needs no copy of this check, and a switch with one
+    reader cannot disagree with itself.
+
+    An unreadable config leaves the gate ON. A corrupt file must not silently
+    disable capture; enforcement here is a net, and the net stays up.
+    """
+    if os.environ.get(CORRECTION_GATE_ENV, "") == "0":
+        return False
+    base = os.environ.get("MGCP_DATA_DIR", str(Path.home() / ".mgcp"))
+    try:
+        with open(Path(base) / "config.json") as fh:
+            return json.load(fh).get("correction_gate", True) is not False
+    except Exception:  # noqa: BLE001 - a missing or corrupt config leaves it on
+        return True
+
+
+def correction_match(prompt: str) -> tuple:
+    """First matching marker and the sentence it matched, or ("", "").
+
+    The sentence is recorded so a later reader can grade the fire without the
+    transcript. The old gate logged 39 denials carrying no evidence, which made
+    its own precision uncomputable from its own log.
+    """
+    for pattern in CORRECTION_MARKERS:
+        try:
+            match = re.search(pattern, prompt, re.IGNORECASE)
+        except re.error:
+            continue
+        if not match:
+            continue
+        starts = [prompt.rfind(ch, 0, match.start()) for ch in ".!?\n"]
+        start = max(starts) + 1 if max(starts) >= 0 else 0
+        ends = [i for i in (prompt.find(ch, match.end()) for ch in ".!?\n")
+                if i != -1]
+        end = min(ends) + 1 if ends else len(prompt)
+        return pattern, prompt[start:end].strip()[:300]
+    return "", ""
+
+
+def trigger_words(trigger: str) -> set:
+    """The words a trigger can match on, minus noise and short tokens."""
+    return {
+        word for word in re.findall(r"[a-z0-9]+", (trigger or "").lower())
+        if len(word) > 2 and word not in _TRIGGER_NOISE
+    }
+
+
+def trigger_coverage(correction: str, trigger: str) -> tuple:
+    """(share of the trigger's words the correction uses, shared count)."""
+    words_trigger = trigger_words(trigger)
+    if not words_trigger:
+        return 0.0, 0
+    shared = words_trigger & trigger_words(correction)
+    return len(shared) / len(words_trigger), len(shared)
+
+
+def repeat_of(correction: str) -> tuple:
+    """The stored lesson this correction repeats, as (lesson_id, coverage).
+
+    A match means a lesson already said this and the behaviour happened anyway,
+    so prose has been tried and failed. The gate then asks for a refinement
+    AND an enforcement rule instead of another note.
+
+    Read-only, short timeout, and every failure returns no match. This runs on
+    the user's prompt, so it must never block the turn or raise.
+    """
+    base = os.environ.get("MGCP_DATA_DIR", str(Path.home() / ".mgcp"))
+    db_path = Path(base) / "lessons.db"
+    try:
+        import sqlite3
+
+        conn = sqlite3.connect(
+            f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
+        try:
+            rows = conn.execute("SELECT id, trigger FROM lessons").fetchall()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - a missing or locked store is not an error here
+        return "", 0.0
+    best_id, best_share = "", 0.0
+    for lesson_id, trigger in rows:
+        share, shared = trigger_coverage(correction, trigger or "")
+        if shared < MIN_SHARED_TRIGGER_WORDS or share < REPEAT_COVERAGE_FLOOR:
+            continue
+        if share > best_share:
+            best_id, best_share = str(lesson_id), share
+    return best_id, best_share
+
+
+def arm_correction(state: dict, prompt: str, session_id: str) -> dict:
+    """Record a correction in this turn's state, or clear any stale one.
+
+    Cleared and re-armed every turn, exactly like the adjudication record. A
+    debt that persisted across turns would need its satisfaction measured from
+    the arming prompt rather than the latest one, and a sticky gate is the
+    trap docs/apology-gate-what-worked.md warns about twice.
+    """
+    state.pop("turn_correction", None)
+    if not correction_gate_enabled():
+        return {}
+    marker, sentence = correction_match(prompt)
+    if not marker:
+        return {}
+    lesson_id, coverage = repeat_of(sentence)
+    pending = {
+        "marker": marker,
+        "sentence": sentence,
+        "session_id": session_id,
+        "repeat_of": lesson_id,
+        "coverage": round(coverage, 3),
+    }
+    state["turn_correction"] = pending
+    return pending
+
+
 def _load_intent_config():
     """Load keyword gates and dispatcher routing block from intent_config.json.
 
@@ -275,27 +531,12 @@ def main():
         # silence while the deny message kept advertising the mechanism.
         bypass_scopes.append(scope.lower() if scope else "*")
     state["turn_bypass_scopes"] = bypass_scopes
-    # v2.11: an adjudication only ever opens the gate for ITS turn.
-    state.pop("turn_apology_adjudication", None)
+    _reset_turn_gates(state, prompt, session_id)
 
     if bypass_scopes:
         # A bypass token is a human decision; it goes on the gate audit
         # record like every other gate event. Fails silently.
-        try:
-            import datetime as _dt
-
-            audit_path = Path(
-                os.environ.get("MGCP_DATA_DIR", str(Path.home() / ".mgcp"))
-            ) / "gate_audit.jsonl"
-            audit_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(audit_path, "a") as f:
-                f.write(json.dumps({
-                    "event": "human_bypass",
-                    "scopes": bypass_scopes,
-                    "ts": _dt.datetime.now(_dt.UTC).isoformat(),
-                }) + "\n")
-        except Exception:
-            pass
+        _audit_event({"event": "human_bypass", "scopes": bypass_scopes})
 
     _save_state(state)
 

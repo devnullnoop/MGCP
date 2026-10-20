@@ -81,9 +81,9 @@
 <h1>MGCP Interception Flow</h1>
 <p class="lead">
   How MGCP actually intervenes in a session: which hooks fire, which one can refuse a tool call,
-  what state flows between them, and what is recorded. Regenerated from the code at hook template
-  <strong>v2.13</strong> — the previous version of this document described v2.4 and predated the
-  apology gate entirely, so it was rebuilt rather than patched.
+  what state flows between them, and what is recorded. Regenerated from the code at hook payload
+  <strong>26</strong>. The version before that described v2.4 and predated the apology gate
+  entirely, so it was rebuilt rather than patched.
 </p>
 
 <h2 id="hooks">1. Five hooks, one of which can say no</h2>
@@ -124,13 +124,15 @@ flowchart LR
     <td><span class="tag advisory">advisory</span></td>
     <td>Applies keyword gates loaded from <code>intent_config.json</code>, re-injects the terse
         routing block, delivers scheduled reminders, and resets per-turn state — including
-        capturing <code>turn_session_id</code> and parsing <code>MGCP_BYPASS[:scope]</code>.</td>
+        capturing <code>turn_session_id</code> and parsing <code>MGCP_BYPASS[:scope]</code>.
+        It also <strong>arms the correction gate</strong>: 22 markers run over the user's prompt,
+        and a hit writes <code>turn_correction</code> plus one <code>arm</code> audit row.</td>
   </tr>
   <tr>
     <td><code>pre-tool-dispatcher.py</code></td><td>PreToolUse</td>
     <td><span class="tag enforcing">enforcing</span></td>
-    <td>The only hook that can refuse. Evaluates <code>enforcement_rules.json</code> plus the
-        built-in apology gate. See below.</td>
+    <td>The only hook that can refuse. Evaluates <code>enforcement_rules.json</code> plus two
+        built-in gates, the apology gate and the correction gate. See below.</td>
   </tr>
   <tr>
     <td><code>post-tool-dispatcher.py</code></td><td>PostToolUse</td>
@@ -148,10 +150,19 @@ flowchart LR
 
 <h2 id="decision">2. The one enforcing path</h2>
 <p>
-  Two independent mechanisms live in this hook. Data rules are JSON and match on tool arguments;
-  the apology gate is built in because its trigger is the assistant's own text, not a tool
-  argument. Either can deny. The hook <strong>fails open</strong> on any parse error — enforcement
-  is a net, not a tripwire.
+  Three independent mechanisms live in this hook. Data rules are JSON and match on tool arguments.
+  The two built-in gates match on text instead, because neither trigger is a tool argument: the
+  apology gate reads the assistant's own prose, and the correction gate reads state armed from the
+  user's prompt. Any of the three can deny. The hook <strong>fails open</strong> on any parse
+  error, because enforcement is a net, not a tripwire.
+</p>
+<p>
+  The correction gate exists because the apology gate reads text the gated agent writes, so the
+  agent can concede an error in wording the pattern list does not match. The operator caught that
+  twice. A non-fire writes no audit row, so the log could not show the bypass even once. Arming
+  from the user's prompt closes it by construction, because the agent cannot author that text.
+  <code>docs/scope-correction-armed-gate.md</code> holds the pre-registered bar, the measured
+  rates and the conditions for dropping the gate.
 </p>
 
 <div class="panel">
@@ -163,12 +174,21 @@ flowchart TB
   C -->|yes| ALLOW2[Allow — human decision, audited]
   C -->|no| D[Apology gate]
   D --> D1{apology regex matched<br/>this turn's assistant text?}
-  D1 -->|no| E[Data rules]
-  D1 -->|yes| D2{add_lesson or<br/>adjudicate_apology_gate?}
-  D2 -->|yes| E
+  D1 -->|no| F[Correction gate]
+  D1 -->|yes| D2{add_lesson or refine_lesson<br/>or adjudicate_apology_gate?}
+  D2 -->|yes| F
   D2 -->|no| D3{not_apology adjudication<br/>recorded for THIS session?}
-  D3 -->|yes| E
+  D3 -->|yes| F
   D3 -->|no| DENYA[DENY — write the lesson or contest it]
+  F --> F1{turn_correction armed<br/>for THIS session?}
+  F1 -->|no| E[Data rules]
+  F1 -->|yes| F2{correction repeats<br/>a stored lesson?}
+  F2 -->|no| F3{add_lesson or<br/>refine_lesson in transcript?}
+  F2 -->|yes| F4{refine_lesson AND<br/>add_enforcement_rule?}
+  F3 -->|yes| E
+  F4 -->|yes| E
+  F3 -->|no| DENYC[DENY — write or refine the lesson]
+  F4 -->|no| DENYC2[DENY — refine it and add a gate]
   E --> E1{rule enabled AND<br/>trigger matches?}
   E1 -->|no| ALLOW3[Allow]
   E1 -->|yes| E2{rule's bypass_scope<br/>in turn_bypass_scopes?}
@@ -209,6 +229,22 @@ flowchart TB
   <code>my mistake</code>, <code>my apology/apologies</code>, <code>apologize/apologise</code>.
   Keyword, not semantic — a semantic tier was measured and rejected.
 </p>
+<p>
+  The 22 correction markers are word-boundary regexes over the user's prompt, grouped as
+  instruction violations (<code>i told you</code>, <code>you were supposed to</code>), fault
+  attribution (<code>you broke</code>, <code>you forgot</code>, <code>that's wrong</code>),
+  repetition (<code>again?</code>, <code>how many times</code>) and undo requests. They arm on
+  3.6% of real user turns, which is about one turn in 28. A redirect of an open choice is not a
+  correction: "use sqlite instead" arms nothing, and "i told you to use sqlite" arms the gate.
+</p>
+<p>
+  The ladder reads stored lesson triggers with stdlib <code>sqlite3</code> and ranks them by the
+  share of each trigger's words the correction uses, with a floor of 0.4 and at least two shared
+  words. A match means a lesson already existed and the behaviour happened anyway, so prose has
+  been tried and the exit rises to a refinement plus a new enforcement rule. The measure is
+  asymmetric on purpose. The intersection-over-union that <code>find_duplicates</code> uses puts
+  every real repeat near zero, because a sentence holds far more words than a trigger.
+</p>
 
 <h2 id="state">3. Per-turn state — one file</h2>
 <p>
@@ -228,18 +264,26 @@ flowchart LR
     MT["MCP tools<br/>reminder_state.py"]
   end
   ST[("workflow_state.json")]
-  UP -->|"turn_tools_called=[]<br/>turn_bypass_scopes<br/>turn_session_id<br/>clears adjudication"| ST
+  UP -->|"turn_tools_called=[]<br/>turn_bypass_scopes<br/>turn_session_id<br/>turn_correction<br/>clears adjudication"| ST
   PO -->|"turn_tools_called += tool"| ST
   MT -->|"active_workflow, current_step,<br/>reminder_message, steps_completed"| ST
-  ST -->|"turn_tools_called<br/>turn_bypass_scopes<br/>turn_apology_adjudication"| PT["PreToolUse<br/>reads"]
+  ST -->|"turn_tools_called<br/>turn_bypass_scopes<br/>turn_apology_adjudication<br/>turn_correction"| PT["PreToolUse<br/>reads"]
   ST --> SI["SessionStart / UserPromptSubmit<br/>read workflow + reminders"]
 </div>
 </div>
 
 <p>
+  <code>turn_correction</code> has the same lifetime as the adjudication record, so one function
+  clears and re-arms both. A debt that survived the turn would have to measure its own
+  satisfaction from the arming prompt rather than the latest one, and a sticky gate is the trap
+  <code>docs/apology-gate-what-worked.md</code> warns about twice.
+</p>
+<p>
   The file is shared across concurrent sessions, so an adjudication is scoped by
-  <code>turn_session_id</code> and the PreToolUse gate requires an exact match. Anything that
-  rewrites this file wholesale — <code>reset_state</code> once did — drops the per-turn
+  <code>turn_session_id</code> and the PreToolUse gate requires an exact match. The armed
+  correction is scoped the same way, and both reads are type guarded, because a malformed
+  <code>session_id</code> that normalised to an empty string once matched every caller.
+  Anything that rewrites this file wholesale — <code>reset_state</code> once did — drops the per-turn
   enforcement keys mid-turn, re-shutting the gate and failing every
   <code>tool_called_this_turn</code> precondition. It merges now.
 </p>
@@ -251,15 +295,18 @@ flowchart LR
 </p>
 <table>
   <tr><th>Event</th><th>Carries</th><th>Meaning</th></tr>
-  <tr><td><code>deny</code></td><td><code>gate</code> (<code>rules</code>|<code>apology</code>), <code>tool_denied</code>, <code>rules</code>, <code>session_id</code></td><td>A tool call was refused</td></tr>
-  <tr><td><code>comply</code></td><td><code>lesson_id</code></td><td>The apology gate was satisfied by writing a lesson</td></tr>
+  <tr><td><code>deny</code></td><td><code>gate</code> (<code>rules</code>|<code>apology</code>|<code>correction</code>), <code>tool_denied</code>, <code>rules</code>, <code>pattern</code>, <code>flagged_sentence</code>, <code>session_id</code></td><td>A tool call was refused</td></tr>
+  <tr><td><code>would_deny</code></td><td>the same fields as <code>deny</code></td><td>An audit-mode rule allowed the call and recorded the refusal it would have made</td></tr>
+  <tr><td><code>comply</code></td><td><code>pattern</code>, <code>flagged_sentence</code>, <code>lesson_id</code></td><td>The apology gate was satisfied by a lesson or a refinement</td></tr>
+  <tr><td><code>arm</code></td><td><code>pattern</code>, <code>flagged_sentence</code>, <code>repeat_of</code>, <code>coverage</code>, <code>session_id</code></td><td>The user's prompt armed the correction gate</td></tr>
   <tr><td><code>adjudication</code></td><td><code>verdict</code>, <code>flagged_sentence</code>, <code>reasoning</code></td><td>The fire was contested or confirmed on the record</td></tr>
   <tr><td><code>human_bypass</code></td><td><code>scopes</code></td><td>A human typed <code>MGCP_BYPASS</code></td></tr>
 </table>
-<p class="gap">
-  <strong>Known gap:</strong> an apology <code>deny</code> does not record the sentence that
-  triggered it — only an <code>adjudication</code> does. So the gate's false-positive rate cannot
-  be measured unless the model volunteers a contest.
+<p>
+  An <code>arm</code> row is the one event here that is not friction, and the one that records
+  what the user typed. The gate arms whether or not it later refuses anything, so an arming count
+  is never a denial count. The row carries the marker that matched, so the markers that never fire
+  are visible rather than assumed to work. The dashboard's Enforcement view reads all of this.
 </p>
 
 <h2 id="retrieval">5. Retrieval — two paths into context</h2>
@@ -364,8 +411,13 @@ flowchart TB
 
 <h2 id="gaps">8. Remaining gaps</h2>
 <p class="gap">
-  <strong>Apology denials are unattributed.</strong> The flagged sentence is recorded only when
-  contested, so false-positive rate is unmeasurable from the log alone.
+  <strong>The correction ladder under-fires.</strong> A repeat is found by covering 40% of a
+  stored lesson's trigger words. Measured over 325 live lessons, 11% need two shared words or
+  fewer, 48% need three or four, and 19% need eight or more, which one sentence cannot supply.
+  So roughly two in five real repeats score as a first offence and ask only for a lesson. The
+  measure is not retuned yet, because tuning a threshold on the one example in front of you is
+  how the earlier attempts failed. The <code>arm</code> rows accumulate the labelled pairs a
+  calibration needs.
 </p>
 <p class="gap">
   <strong>The git gate can become unsatisfiable.</strong>
@@ -384,7 +436,7 @@ flowchart TB
 </p>
 
 <footer>
-  Regenerated from the code at hook template v2.13. Diagram source is Mermaid; every claim here is
+  Regenerated from the code at hook payload 26. Diagram source is Mermaid; every claim here is
   traceable to <code>src/mgcp/hook_templates/</code>, <code>src/mgcp/server.py</code> or
   <code>src/mgcp/rem_cycle.py</code>.
 </footer>

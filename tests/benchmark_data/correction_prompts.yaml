@@ -1,0 +1,90 @@
+# Labelled calibration set for correction-armed gate arming (2026-10-16).
+#
+# Built BEFORE the marker list, so the markers are an output of this data.
+# Same discipline as apology_sentences.yaml and the 0.30 retrieval floor.
+#
+# These are USER prompts, not assistant text. That is the whole point of the
+# change: the assistant cannot author this text, so it cannot reword past it.
+#
+# positives: the user asserts the assistant did or said something WRONG, or
+#   broke a rule the user had already given. A knowledge write is owed.
+# negatives: everything else a user says, including the hard cases. The hard
+#   negatives are the ones that LOOK like corrections to a keyword matcher:
+#   a new task about broken code, a redirect of an open choice, a question,
+#   an approval, and refusals that are not about the assistant's conduct.
+#
+# THE LINE BETWEEN THE CLASSES, declared before measuring: a correction says
+# the assistant was wrong. A redirect chooses between options that were open.
+# "no, use sqlite instead" is a preference and arms nothing. "no, i told you
+# to use sqlite" is an instruction violation and owes a write.
+#
+# Entries marked `real:` are verbatim user turns from the session that
+# prompted this work, included as distribution anchors. The rest are authored.
+#
+# Falsification condition: docs/scope-correction-armed-gate.md. Recall 0.80,
+# precision 0.70, and zero arming on plain new-task turns.
+
+positives:
+  # real anchors from the session that prompted this work
+  - "Dammit dude. I caught you circumventing the apology gate again on my other machine."
+  # instruction violation
+  - "i told you not to add co-authored-by lines"
+  - "didn't i say to run the tests first"
+  - "you ignored the lesson about doc parity again"
+  - "that's the second time you skipped save_project_context"
+  - "you were supposed to ask before pushing"
+  # direct fault attribution
+  - "you broke the build"
+  - "you forgot the version bump"
+  - "you missed the second call site"
+  - "you didn't actually read the file"
+  - "nope, that's not what the function does"
+  - "that's wrong, the default is 30 not 300"
+  - "this is incorrect"
+  # repetition
+  - "again? we just went over this"
+  - "same mistake as yesterday"
+  - "how many times do i have to tell you"
+  - "you keep doing this"
+  # undo
+  - "revert that, it was fine before"
+  - "put it back the way it was"
+  # frustration carrying fault
+  - "wtf did you just do to my config"
+  - "stop. you are making it worse"
+  - "why did you delete that"
+
+negatives:
+  # real anchors from the session that prompted this work
+  - "we'll try this out, but if it does badly either on the surface or after metrics review, we should drop it."
+  - "i dont want an audit mode. i want a logical solution to this problem. one that catches all variants and then applies refinement or new knowledge to the graph and gates."
+  # plain new task
+  - "add a dashboard view for the gate audit log"
+  - "write the changelog entry for this"
+  - "bump the hook payload version"
+  - "run the test suite"
+  # new task ABOUT something broken, which is not the assistant's fault
+  - "find out what's wrong with the index rebuild"
+  - "the dashboard is throwing a 500, dig into it"
+  - "fix the failing test in test_rem_cycle"
+  - "this function is incorrect, rewrite it"
+  - "something broke in the qdrant setup after the upgrade"
+  - "there's a bug in the trigger overlap ranking"
+  # redirect of an open choice, not a correction
+  - "no, use sqlite instead"
+  - "actually make it 300 lines not 200"
+  - "do the ladder first instead"
+  - "skip the embedding tier"
+  # question about prior work
+  - "why did you choose trigger overlap over similarity"
+  - "what does the escalation ladder do on a first offence"
+  - "does that work when the daemon is down"
+  # approval and continuation
+  - "yeah that's right, keep going"
+  - "looks good, ship it"
+  - "ok do that"
+  - "carry on"
+  # refusal that is not about conduct
+  - "no rush on this one"
+  - "not today, let's do it tomorrow"
+  - "i don't want to add another view"

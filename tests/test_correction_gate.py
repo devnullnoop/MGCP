@@ -304,6 +304,45 @@ class TestEnforcement:
         r = self._run(tmp_path, tool_name=tool, pending=self.REPEAT)
         assert r.stdout.strip() == "", f"{tool} was denied: {r.stdout}"
 
+    @pytest.mark.parametrize("tool", [
+        "mcp__mgcp__read_soliloquy",
+        "mcp__mgcp__get_project_context",
+        "mcp__mgcp__query_lessons",
+        "mcp__mgcp__get_lesson",
+    ])
+    def test_the_memory_reads_survive_a_false_arm(self, tmp_path, tool):
+        """The gate's first live fire refused the whole session bootstrap.
+
+        A correction arms on the first user prompt of a session, and
+        session-init.py orders read_soliloquy, get_project_context and
+        query_lessons immediately after it. On 2026-10-20 a conditional,
+        "If i asked you to rewrite all of MGCP", matched a marker and all
+        three were refused, so the session could not load its own memory.
+        Reading the store is never an evasion of a knowledge write.
+        get_lesson is here because a repeat demands refine_lesson, and a
+        refinement written without reading the lesson is worse than none.
+        """
+        r = self._run(tmp_path, tool_name=tool, pending=self.REPEAT)
+        assert r.stdout.strip() == "", f"{tool} was denied: {r.stdout}"
+
+    def test_the_memory_reads_did_not_open_the_gate_generally(self, tmp_path):
+        """Widening the read set must not widen anything else."""
+        r = self._run(tmp_path, tool_name="Edit", pending=self.FIRST)
+        assert "correction-requires-knowledge-write" in r.stdout
+
+    def test_only_the_correction_gate_carries_the_memory_reads(self, pre_tool_hook):
+        """The asymmetry is intended, and this pins it.
+
+        The apology gate arms on assistant prose, which cannot precede the
+        bootstrap, so a false fire there cannot cost a session its memory. It
+        keeps the narrower exit set until there is a reason to widen it.
+        """
+        assert pre_tool_hook.MEMORY_READ_TOOLS <= pre_tool_hook.CORRECTION_PERMITTED
+        apology_permitted = (pre_tool_hook.CORRECTION_WRITE_TOOLS
+                             | pre_tool_hook.DISCOVERY_TOOLS
+                             | {pre_tool_hook.ADJUDICATE_TOOL})
+        assert not (pre_tool_hook.MEMORY_READ_TOOLS & apology_permitted)
+
     def test_a_lesson_in_the_transcript_pays_a_first_offence(self, tmp_path):
         r = self._run(tmp_path, pending=self.FIRST,
                       tools=["mcp__mgcp__add_lesson"])

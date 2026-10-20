@@ -841,6 +841,14 @@ about a rule that already exists is an edit and not new knowledge. A false
 arming costs one call to `adjudicate_apology_gate`, the same contest exit the
 apology gate uses.
 
+Four read-only calls stay open while the gate is armed: `read_soliloquy`,
+`get_project_context`, `query_lessons` and `get_lesson`. The gate arms on the
+first message of a session, and the first three are what MGCP loads at session
+start. Without them a false arming leaves a session with no memory for the rest
+of its life. Reading the store is never a way around writing to it, and
+`get_lesson` is open because a repeat asks for a refinement that must not be
+written blind.
+
 A correction that repeats a stored note costs more. The hook ranks your sentence
 against the trigger of every stored note and treats 40% word coverage as a
 repeat. A repeat needs `refine_lesson` and `add_enforcement_rule`, because the
@@ -864,6 +872,14 @@ Three limits, stated plainly:
   precision. Read that as close to worthless. One agent wrote the corpus and
   then wrote the patterns against it. The live rate of contested fires is the
   honest test.
+
+The dashboard prints that live rate. The Enforcement view shows contested
+armings against total armings, next to the bar of 0.30 that was written before
+any data existed. Below 20 armings it marks the rate undecidable, because a rate
+of 1.00 over one arming is a true figure and not yet a verdict. The first live
+arming was a false positive, on 2026-10-20. The marker was not changed, and
+[docs/scope-correction-armed-gate.md](docs/scope-correction-armed-gate.md)
+records why.
 
 `"correction_gate": false` in `~/.mgcp/config.json` turns the arming off and
 leaves every other gate alone. The bar for keeping the gate, and the conditions

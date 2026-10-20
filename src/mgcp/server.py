@@ -3336,16 +3336,71 @@ async def toggle_enforcement_rule(name: str, enabled: bool) -> str:
     return f"No rule named '{name}'."
 
 
+def _adjudication_state(state_file: Path) -> tuple[dict, str]:
+    """The turn state and the session this verdict speaks for.
+
+    The session id is read from the state file and never accepted as an
+    argument. The hook requires an EXACT match against the harness session_id,
+    and nothing ever tells the model that value: while the gate is armed it
+    cannot even read the transcript to look it up. So the parameter could only
+    ever be wrong, and every adjudication recorded before v2.13 carried "" or
+    an invented id and silently failed to open the gate. UserPromptSubmit
+    writes turn_session_id each turn.
+    """
+    state: dict = {}
+    try:
+        if state_file.exists():
+            state = json.loads(state_file.read_text() or "{}")
+        if not isinstance(state, dict):
+            state = {}
+    except (OSError, json.JSONDecodeError):
+        state = {}
+    return state, state.get("turn_session_id") or ""
+
+
+def _contested_gate(state: dict) -> dict:
+    """The audit fields naming the gate a verdict answers.
+
+    One call opens both gates, so a hardcoded "apology" filed every contested
+    CORRECTION fire as an apology adjudication. The drop criterion in
+    docs/scope-correction-armed-gate.md is the contest rate over correction
+    arm rows, and that rate was not computable from the log it reads: twenty
+    arms and twenty contests would have shown twenty arms and a clean record.
+
+    The armed correction is the only evidence available here. Naming the gate
+    that denied would need the transcript, and taking it from
+    workflow_state.json would need the PreToolUse hook to write that file,
+    which it does not do by design. So a correction that armed and was then
+    satisfied, followed by a contested apology fire in the same turn, still
+    reads as "correction". The marker is recorded so each contest joins the
+    arm row it answers. Every read is type guarded, because the state file is
+    agent-writable.
+    """
+    pending = state.get("turn_correction")
+    pending = pending if isinstance(pending, dict) else {}
+    marker = pending.get("marker")
+    if not isinstance(marker, str) or not marker:
+        return {"gate": "apology"}
+    return {"gate": "correction", "correction_marker": marker}
+
+
 @mcp.tool()
 async def adjudicate_apology_gate(
     flagged_sentence: str, verdict: str, reasoning: str
 ) -> str:
-    """Contest or confirm an apology-gate fire, on the record.
+    """Contest or confirm a knowledge-gate fire, on the record.
 
-    The PreToolUse apology gate permits exactly two tools while armed:
-    add_lesson (comply) and this one (adjudicate). Use this when the
-    tripwire flagged text that is NOT you acknowledging your own error --
-    quoted speech, error narration, a trigger word in a non-apology sense.
+    Both gates accept this call, and one call opens both. The name is kept
+    because the deployed PreToolUse hook matches on it, so renaming the tool
+    would silently remove the exit from every install running an older hook
+    payload. The audit row names the gate the verdict actually speaks for.
+
+    Use this when the gate flagged text that is NOT you acknowledging your
+    own error. For the apology gate that is quoted speech, error narration,
+    or a trigger word in a non-apology sense. For the correction gate it is a
+    marker matched outside a complaint, such as "If i asked you to rewrite
+    this" where the conditional makes the sentence a question and not a
+    correction.
 
     Args:
         flagged_sentence: The sentence (or matched text) the gate flagged.
@@ -3370,26 +3425,10 @@ async def adjudicate_apology_gate(
         os.environ.get("MGCP_STATE_FILE", str(base / "workflow_state.json"))
     )
 
-    # The session this verdict speaks for. It is read from the state file, not
-    # accepted as an argument: the hook requires an EXACT match against the
-    # harness session_id, and nothing ever tells the model that value -- while
-    # the gate is armed it cannot even read the transcript to look it up. So the
-    # parameter could only ever be wrong, and every adjudication ever recorded
-    # carried "" or an invented id and silently failed to open the gate.
-    # UserPromptSubmit writes turn_session_id each turn.
-    state = {}
-    try:
-        if state_file.exists():
-            state = json.loads(state_file.read_text() or "{}")
-        if not isinstance(state, dict):
-            state = {}
-    except (OSError, json.JSONDecodeError):
-        state = {}
-    session_id = state.get("turn_session_id") or ""
-
+    state, session_id = _adjudication_state(state_file)
     entry = {
         "event": "adjudication",
-        "gate": "apology",
+        **_contested_gate(state),
         "verdict": verdict,
         "session_id": session_id,
         "flagged_sentence": flagged_sentence.strip()[:500],

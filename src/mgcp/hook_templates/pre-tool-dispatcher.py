@@ -116,7 +116,26 @@ CORRECTION_WRITE_TOOLS = {ADD_LESSON_TOOL, REFINE_LESSON_TOOL}
 # A repeat is answered by a refinement AND a gate, because the lesson already
 # existed and the behaviour happened anyway.
 CORRECTION_REPEAT_TOOLS = {REFINE_LESSON_TOOL, ADD_RULE_TOOL}
-CORRECTION_PERMITTED = CORRECTION_WRITE_TOOLS | {ADD_RULE_TOOL, ADJUDICATE_TOOL}
+# Read-only memory calls, permitted while a correction is armed. The gate's
+# first live fire was a false positive on a conditional, "If i asked you to
+# rewrite all of MGCP", and it denied read_soliloquy, get_project_context and
+# query_lessons. That is the same checklist session-init.py had just ordered,
+# so the session could not load its own memory. A correction arms on the FIRST
+# user prompt, which is why only this gate carries these: the apology gate arms
+# on assistant prose, which cannot precede the bootstrap. Reading the store is
+# never an evasion of a knowledge write, and a false arm now costs one
+# adjudication call instead of a session. get_lesson is here because the repeat
+# exit demands refine_lesson, and refining a lesson without reading it first is
+# worse than not refining it.
+MEMORY_READ_TOOLS = {
+    "mcp__mgcp__read_soliloquy",
+    "mcp__mgcp__get_project_context",
+    "mcp__mgcp__query_lessons",
+    "mcp__mgcp__get_lesson",
+}
+CORRECTION_PERMITTED = (
+    CORRECTION_WRITE_TOOLS | MEMORY_READ_TOOLS | {ADD_RULE_TOOL, ADJUDICATE_TOOL}
+)
 
 # Where a missed marker is recorded for later promotion. Appending here changes
 # no behaviour on purpose: automatic marker growth would be a mechanism that

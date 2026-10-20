@@ -1319,6 +1319,60 @@ def _arm_rows(armings: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]
     ]
 
 
+# The pre-registered bar for dropping the correction gate, from
+# docs/scope-correction-armed-gate.md. Both numbers were written before any
+# data existed, and tests/test_claims.py pins them to the document, because a
+# bar that moves after the fact is not a bar.
+CONTEST_DROP_RATE = 0.30
+CONTEST_MIN_ARMS = 20
+
+
+def _contest_rate(rows: list[dict[str, Any]],
+                  armings: list[dict[str, Any]]) -> dict[str, Any]:
+    """Contested armings over total armings, against the pre-registered bar.
+
+    A contested arm is a false positive the agent put on the record, so this
+    is the numerator of the drop criterion. It was not computable until the
+    adjudication row started naming the gate it answers: the field was the
+    constant "apology" whatever fired, so a contested correction fire was
+    filed as an apology contest.
+
+    The rate is reported from the first row and separately marked undecidable
+    until the sample is big enough. A rate of 1.00 over one arming is a true
+    figure and not yet a verdict, and publishing one without the other is how
+    a threshold gets retuned on a single example.
+    """
+    contested = sum(1 for r in rows
+                    if r.get("event") == "adjudication"
+                    and r.get("gate") == "correction"
+                    and r.get("verdict") == "not_apology")
+    return {
+        "arm": len(armings),
+        "contested": contested,
+        "rate": round(contested / len(armings), 3) if armings else None,
+        "decidable": len(armings) >= CONTEST_MIN_ARMS,
+        "bar": CONTEST_DROP_RATE,
+        "min_arms": CONTEST_MIN_ARMS,
+    }
+
+
+def _adjudication_rows(rows: list[dict[str, Any]],
+                       limit: int) -> list[dict[str, Any]]:
+    """Every contest with the gate it answers and the sentence that fired.
+
+    Lifted out of get_gate_audit, which is over the complexity limit, so the
+    ratchet refuses a commit that makes it worse. A row written before the
+    gate field existed reads as an apology contest, which is what it was.
+    """
+    return [
+        {"ts": r.get("ts"), "verdict": r.get("verdict"),
+         "gate": r.get("gate") or "apology",
+         "flagged": (r.get("flagged_sentence") or "")[:400],
+         "reasoning": (r.get("reasoning") or "")[:600]}
+        for r in rows[-limit:]
+    ]
+
+
 def _correction_summary(rows: list[dict[str, Any]], limit: int) -> dict[str, Any]:
     """What the correction gate contributes to the audit log.
 
@@ -1333,6 +1387,7 @@ def _correction_summary(rows: list[dict[str, Any]], limit: int) -> dict[str, Any
     for row in armings:
         marker = row.get("pattern") or "unknown"
         markers[marker] = markers.get(marker, 0) + 1
+    contest = _contest_rate(rows, armings)
     return {
         "totals": {
             "correction_denials": sum(
@@ -1341,7 +1396,9 @@ def _correction_summary(rows: list[dict[str, Any]], limit: int) -> dict[str, Any
             "arm": len(armings),
             "arm_repeats": sum(1 for r in armings if r.get("repeat_of")),
             "arm_markers_fired": len(markers),
+            "arm_contested": contest["contested"],
         },
+        "contest": contest,
         "arm_markers": [{"marker": k, "armings": v}
                         for k, v in sorted(markers.items(),
                                            key=lambda kv: -kv[1])],
@@ -1419,13 +1476,9 @@ async def get_gate_audit(limit: int = 400) -> dict[str, Any]:
                          for k, v in sorted(tools.items(), key=lambda kv: -kv[1])],
         "arm_markers": correction["arm_markers"],
         "armings": correction["armings"],
+        "contest": correction["contest"],
         "per_day": [per_day[d] for d in sorted(per_day)],
-        "adjudications": [
-            {"ts": r.get("ts"), "verdict": r.get("verdict"),
-             "flagged": (r.get("flagged_sentence") or "")[:400],
-             "reasoning": (r.get("reasoning") or "")[:600]}
-            for r in adjudications[-limit:]
-        ],
+        "adjudications": _adjudication_rows(adjudications, limit),
     }
 
 

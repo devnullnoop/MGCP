@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: the correction gate's first live fire
+
+Hook payload 27. The gate armed once after deployment, and that arming was a
+false positive. Detection is unchanged. Two defects it exposed are fixed.
+
+- **A false arm cost the session its memory.** The gate refused
+  `read_soliloquy`, `get_project_context` and `query_lessons`, which is the
+  checklist `session-init.py` orders at the start of every session. A correction
+  arms on the first user prompt, so the denial landed on the bootstrap. Those
+  three reads and `get_lesson` are now permitted while a correction is armed.
+  Reading the store is never an evasion of a knowledge write. `get_lesson` is
+  included because a repeat demands `refine_lesson`, and a refinement written
+  without reading the lesson is worse than none. The apology gate keeps the
+  narrower set, because it arms on assistant prose, which cannot precede the
+  bootstrap.
+- **The audit record named the wrong gate.** `server.py` wrote
+  `"gate": "apology"` on every adjudication. One adjudication call opens both
+  gates, so every contested correction fire was filed as an apology contest. The
+  pre-registered drop criterion is the contest rate over `arm` rows, so that
+  rate was not computable from the log it reads. The row now names the gate the
+  verdict answers and carries `correction_marker`, which joins each contest to
+  its arm row.
+- **The dashboard publishes the contest rate.** `/api/gate-audit` returns a
+  `contest` block with the rate, the bar of 0.30, and whether the sample has
+  reached 20 armings. The Enforcement view prints the rate and marks it
+  undecidable below that sample size, because a rate of 1.00 over one arming is
+  a true figure and not yet a verdict.
+- **The one contest already recorded stays mislabelled.** It was written by the
+  old code, and `gate_audit.jsonl` is append-only. The published rate reads 0 of
+  1 armings until the next correction fire is contested. It under-counts by one,
+  and the rate is undecidable below 20 armings, so no decision reads it yet.
+- **The marker that fired is not changed.** `\bi (?:told|asked) you\b` matched
+  "If i asked you to rewrite all of MGCP". The marker reads a complaint in the
+  indicative mood and has no guard for a conditional. One observation is not a
+  calibration, and a narrowing applied on one example is how the quote stripper
+  recorded in `docs/apology-gate-what-worked.md` disabled the canonical trigger.
+
 ### Added: the gate arms from the user's prompt
 
 Hook payload 26. Net +457 source lines across the two hooks.

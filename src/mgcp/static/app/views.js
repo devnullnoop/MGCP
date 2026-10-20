@@ -313,7 +313,7 @@ async function enforcement(main) {
       ${tile({ label: 'Contested', value: num(t.adjudication), sub: 'on the record', meter: contestRate })}
       ${tile({ label: 'Sessions affected', value: num(t.sessions_affected) })}
       ${tile({ label: 'Armed by the user', value: num(t.arm),
-               sub: `${num(t.arm_repeats)} repeat a stored lesson` })}
+               sub: `${num(t.arm_repeats)} repeat · ${num(t.arm_contested)} contested` })}
     </div>
 
     <div class="grid" style="margin-top:1rem">
@@ -359,6 +359,24 @@ async function enforcement(main) {
       the exit to a refinement plus a new rule. Read the contest rate on these fires, not the
       precision claimed in <code>docs/scope-correction-armed-gate.md</code>. One agent wrote both
       the corpus and the markers there, so the live rate is the only honest number.
+    </div>` : ''}
+
+    ${audit.contest && audit.contest.arm ? `<div class="callout">
+      <b>${num(audit.contest.contested)} of ${num(audit.contest.arm)} armings were contested, a
+      rate of ${pct(audit.contest.rate || 0, 0)}.</b>
+      The bar for dropping this gate is ${pct(audit.contest.bar, 0)} over
+      ${audit.contest.min_arms} or more armings, and it was written before any data existed.
+      ${audit.contest.decidable
+        ? (audit.contest.rate >= audit.contest.bar
+            ? `${status('critical', 'at or over the bar')} The pre-registered answer is to drop
+               the feature, not to retune the markers.`
+            : status('good', 'under the bar'))
+        : `${status('warn', 'not yet decidable')} The sample is under ${audit.contest.min_arms}
+           armings. This rate is a true figure and not yet a verdict, and tuning a detector on a
+           sample this size is how the five attempts in
+           <code>docs/apology-gate-what-worked.md</code> failed.`}
+      Contests of an apology fire are counted separately, because one adjudication call opens
+      both gates and the audit row names which one it answers.
     </div>` : ''}
 
     <div class="grid cols-2" style="margin-top:1rem">
@@ -446,6 +464,7 @@ async function enforcement(main) {
         <div class="meta">
           <span>${esc(shortDate(a.ts))}</span>
           <span>${a.verdict === 'not_apology' ? status('warn', 'contested') : status('good', 'confirmed')}</span>
+          <span>${esc(a.gate)} gate</span>
         </div>
         <div class="body"><b>flagged:</b> ${esc(a.flagged)}</div>
         <details class="twin"><summary>reasoning</summary>

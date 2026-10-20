@@ -1017,6 +1017,27 @@ def test_C36_readme_correction_gate_description_matches_the_shipped_hooks():
     for tool in short | repeat:
         assert f"`{tool}`" in section, f"README does not name {tool} as an exit"
 
+    # The reads the README promises stay open have to be the set the hook
+    # permits. This set was empty in payload 26, and the gate's first live
+    # fire refused the whole session bootstrap because of it.
+    reads = {t.split("__")[-1] for t in hook_ns["MEMORY_READ_TOOLS"]}
+    assert reads == {"read_soliloquy", "get_project_context", "query_lessons",
+                     "get_lesson"}, reads
+    assert hook_ns["MEMORY_READ_TOOLS"] <= hook_ns["CORRECTION_PERMITTED"]
+    for tool in reads:
+        assert f"`{tool}`" in section, (
+            f"README does not name {tool} as open while the gate is armed")
+
+    # The bar the dashboard publishes has to be the bar the scope document
+    # pre-registered. A bar that moves after the fact is not a bar.
+    from mgcp.web_server import CONTEST_DROP_RATE, CONTEST_MIN_ARMS
+
+    scope = (REPO / "docs" / "scope-correction-armed-gate.md").read_text()
+    assert f"over {CONTEST_MIN_ARMS} or more `arm` rows" in scope
+    assert f"{CONTEST_DROP_RATE:.2f} or more" in scope
+    assert f"bar of {CONTEST_DROP_RATE:.2f}" in section
+    assert f"Below {CONTEST_MIN_ARMS} armings" in section
+
 
 def test_every_store_honours_MGCP_DATA_DIR(monkeypatch, tmp_path):
     """A sandboxed data dir must redirect EVERY store, telemetry included.

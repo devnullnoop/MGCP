@@ -140,6 +140,62 @@ gaining a condition. Recall on the authored set did not change.
 A rate of 3.6% is about one arming every 28 turns. 12 of the 22 markers draw
 no hits at all on the real corpus, so they are untested rather than proven.
 
+## First live fire, 2026-10-20
+
+The gate was deployed as payload 26 and armed once. That arming was a false
+positive, and it exposed two defects that had nothing to do with the markers.
+
+The marker `\bi (?:told|asked) you\b` matched this prompt:
+
+> If i asked you to rewrite all of MGCP and make it better, how small could
+> you get it while still delivering something exceptional?
+
+The marker is written for a complaint in the indicative mood, such as "I told
+you not to touch that". It has no guard for a conditional. The word "if" turns
+the sentence into a question about future work. The agent contested the fire and
+the verdict stands.
+
+**The marker list is not changed.** One observation is not a calibration. A
+narrowing applied on one example is how the quote stripper in
+[apology-gate-what-worked.md](apology-gate-what-worked.md) silently disabled the
+canonical trigger. The `arm` rows stay the only source for that decision.
+
+**Two defects are fixed in payload 27.**
+
+The first was in the audit record. `server.py` wrote `"gate": "apology"` on
+every adjudication, whichever gate fired. One adjudication call opens both
+gates, so the single value was never enough. The live bar above is the contest
+rate over `arm` rows, and that rate was not computable from the log it reads. A
+run of twenty arms and twenty contests would have published twenty arms and a
+clean record. The row now names the gate the verdict answers, and it carries
+`correction_marker` so each contest joins its arm row. The gate name comes from
+the armed correction in `workflow_state.json`, which is the only evidence the
+server has. A correction that armed and was then satisfied, followed by a
+contested apology fire in the same turn, still reads as `correction`.
+
+The second was the cost of a false arm. The gate refused `read_soliloquy`,
+`get_project_context` and `query_lessons`, which is the checklist
+`session-init.py` orders at the start of every session. A correction arms on the
+first user prompt, so the session could not load its own memory. Those three
+reads and `get_lesson` are now permitted while a correction is armed. Reading
+the store is never an evasion of a knowledge write. `get_lesson` is included
+because a repeat demands `refine_lesson`, and a refinement written without
+reading the lesson is worse than none. The apology gate keeps the narrower set,
+because it arms on assistant prose, which cannot precede the bootstrap.
+
+**The one contest already on the record stays mislabelled.** It was written by
+the old code, so `gate_audit.jsonl` holds the 2026-10-20 contest as an
+`apology` row. The log is append-only and it is not rewritten. The published
+contest rate therefore reads 0 of 1 armings until the next correction fire is
+contested. It under-counts by one, and it cannot affect any decision, because
+the rate stays undecidable below 20 armings.
+
+**Neither fix touches detection.** The markers, the repeat floor and the arming
+rate are unchanged, so `arm` rows written before payload 27 stay comparable with
+rows written after it. What changed is the price of a fire: a false arm now
+costs one adjudication call instead of a session's memory. That is what makes
+waiting for twenty rows affordable.
+
 ## Verification
 
 - 41 new tests in `tests/test_correction_gate.py`, and the full suite at

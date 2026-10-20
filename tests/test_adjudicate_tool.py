@@ -136,3 +136,66 @@ class TestSessionScopingActuallyConnects:
             reasoning="Identifier text, not an acknowledgement of my own error.",
         )
         assert "false positive" in result.lower()
+
+
+class TestWhichGateTheVerdictAnswers:
+    """The audit row names the gate it answers, because one call opens both.
+
+    `"gate": "apology"` was a constant, so every contested CORRECTION fire was
+    filed as an apology adjudication. The pre-registered drop criterion in
+    docs/scope-correction-armed-gate.md is the contest rate over correction
+    arm rows, so the rate was not computable from the log it reads: twenty
+    arms and twenty contests would have shown twenty arms and a clean record.
+    """
+
+    MARKER = r"\bi (?:told|asked) you\b"
+
+    @staticmethod
+    def _arm(sandbox, marker):
+        (sandbox / "workflow_state.json").write_text(json.dumps({
+            "turn_session_id": "s1",
+            "turn_correction": {
+                "marker": marker,
+                "sentence": "If i asked you to rewrite this",
+                "session_id": "s1",
+                "repeat_of": "",
+                "coverage": 0.0,
+            },
+        }))
+
+    def test_an_armed_correction_is_recorded_as_a_correction(self, sandbox):
+        self._arm(sandbox, self.MARKER)
+        _call(
+            flagged_sentence="If i asked you to rewrite this",
+            verdict="not_apology",
+            reasoning="A conditional asks a question; it corrects nothing I did.",
+        )
+        row = _audit(sandbox)[-1]
+        assert row["gate"] == "correction"
+        # The marker joins this contest to the arm row it answers. Matching on
+        # the sentence alone is not enough: the two rows truncate at different
+        # lengths.
+        assert row["correction_marker"] == self.MARKER
+
+    def test_no_armed_correction_is_recorded_as_an_apology(self, sandbox):
+        _call(
+            flagged_sentence="sorry, the transcript says sorry",
+            verdict="not_apology",
+            reasoning="Quoted speech from the transcript, not my own concession.",
+        )
+        row = _audit(sandbox)[-1]
+        assert row["gate"] == "apology"
+        assert "correction_marker" not in row
+
+    @pytest.mark.parametrize("marker", [{"not": "a string"}, 17, [], None])
+    def test_a_forged_marker_does_not_become_the_gate_name(self, sandbox, marker):
+        """workflow_state.json is agent-writable, so the type is checked."""
+        self._arm(sandbox, marker)
+        _call(
+            flagged_sentence="whatever was flagged",
+            verdict="not_apology",
+            reasoning="Type confusion here would mislabel the audit record.",
+        )
+        row = _audit(sandbox)[-1]
+        assert row["gate"] == "apology"
+        assert "correction_marker" not in row

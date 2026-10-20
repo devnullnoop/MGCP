@@ -299,7 +299,7 @@ flowchart LR
   <tr><td><code>would_deny</code></td><td>the same fields as <code>deny</code></td><td>An audit-mode rule allowed the call and recorded the refusal it would have made</td></tr>
   <tr><td><code>comply</code></td><td><code>pattern</code>, <code>flagged_sentence</code>, <code>lesson_id</code></td><td>The apology gate was satisfied by a lesson or a refinement</td></tr>
   <tr><td><code>arm</code></td><td><code>pattern</code>, <code>flagged_sentence</code>, <code>repeat_of</code>, <code>coverage</code>, <code>session_id</code></td><td>The user's prompt armed the correction gate</td></tr>
-  <tr><td><code>adjudication</code></td><td><code>verdict</code>, <code>flagged_sentence</code>, <code>reasoning</code></td><td>The fire was contested or confirmed on the record</td></tr>
+  <tr><td><code>adjudication</code></td><td><code>gate</code> (<code>apology</code>|<code>correction</code>), <code>verdict</code>, <code>flagged_sentence</code>, <code>reasoning</code>, <code>correction_marker</code></td><td>The fire was contested or confirmed on the record</td></tr>
   <tr><td><code>human_bypass</code></td><td><code>scopes</code></td><td>A human typed <code>MGCP_BYPASS</code></td></tr>
 </table>
 <p>
@@ -307,6 +307,14 @@ flowchart LR
   what the user typed. The gate arms whether or not it later refuses anything, so an arming count
   is never a denial count. The row carries the marker that matched, so the markers that never fire
   are visible rather than assumed to work. The dashboard's Enforcement view reads all of this.
+</p>
+<p>
+  An <code>adjudication</code> row names the gate its verdict answers. One call opens both gates,
+  and the field was once the constant <code>apology</code>, so every contested correction fire was
+  filed as an apology contest. The live bar for the correction gate is the contest rate over
+  <code>arm</code> rows, so that rate was not computable from the log it reads. The gate name now
+  comes from the armed correction in <code>workflow_state.json</code>, and
+  <code>correction_marker</code> joins each contest to the arm row it answers.
 </p>
 
 <h2 id="retrieval">5. Retrieval — two paths into context</h2>
@@ -418,6 +426,15 @@ flowchart TB
   measure is not retuned yet, because tuning a threshold on the one example in front of you is
   how the earlier attempts failed. The <code>arm</code> rows accumulate the labelled pairs a
   calibration needs.
+</p>
+<p class="gap">
+  <strong>The markers do not read mood.</strong> The first live arming was a false positive on
+  2026-10-20. <code>\bi (?:told|asked) you\b</code> matched "If i asked you to rewrite all of
+  MGCP", where the conditional makes the sentence a question about future work. The marker is
+  written for a complaint in the indicative mood and nothing distinguishes the two. It is not
+  changed, because one observation is not a calibration. What changed is the cost: the four
+  read-only memory calls are now permitted while the gate is armed, so a false arming costs one
+  adjudication call instead of a whole session's memory.
 </p>
 <p class="gap">
   <strong>The git gate can become unsatisfiable.</strong>

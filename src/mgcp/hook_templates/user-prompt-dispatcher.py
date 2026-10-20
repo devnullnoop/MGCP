@@ -89,28 +89,6 @@ CORRECTION_MARKERS = [
     r"\bdammit\b",
 ]
 
-# Copied from data_ops.trigger_words rather than imported: this hook is
-# stdlib-only and must not import mgcp. tests/test_correction_gate.py asserts
-# the two tokenizers agree on a fixture set, because a second copy is a copy
-# that drifts.
-_TRIGGER_NOISE = frozenset({
-    "a", "an", "the", "to", "of", "in", "on", "for", "and", "or", "is", "are",
-    "be", "it", "this", "that", "with", "when", "your", "you", "not", "do",
-    "if", "as", "at", "by", "any", "use", "new", "all", "before", "after",
-})
-MIN_SHARED_TRIGGER_WORDS = 2
-
-# The least share of a lesson's trigger words the correction must cover before
-# the correction counts as a REPEAT of that lesson. 0.4 is the floor
-# data_ops.DEFAULT_TRIGGER_OVERLAP uses, so one number governs both.
-#
-# The MEASURE differs and the difference is deliberate. find_duplicates scores
-# intersection over union, which is right for two triggers of similar length.
-# A correction is a sentence and a trigger is a few words, so a union
-# denominator would put every real repeat near zero. This asks how much of the
-# TRIGGER the correction covers, which is the question that matters here.
-REPEAT_COVERAGE_FLOOR = 0.4
-
 
 def _reset_turn_gates(state: dict, prompt: str, session_id: str) -> None:
     """Reset both gate records that live for exactly one turn.
@@ -135,8 +113,6 @@ def _reset_turn_gates(state: dict, prompt: str, session_id: str) -> None:
             "session_id": session_id,
             "pattern": pending["marker"],
             "flagged_sentence": pending["sentence"],
-            "repeat_of": pending["repeat_of"],
-            "coverage": pending["coverage"],
         })
     except Exception:  # noqa: BLE001  # mgcp: allow-broad-except arming must never fail the prompt hook
         pass
@@ -212,55 +188,6 @@ def correction_match(prompt: str) -> tuple:
     return "", ""
 
 
-def trigger_words(trigger: str) -> set:
-    """The words a trigger can match on, minus noise and short tokens."""
-    return {
-        word for word in re.findall(r"[a-z0-9]+", (trigger or "").lower())
-        if len(word) > 2 and word not in _TRIGGER_NOISE
-    }
-
-
-def trigger_coverage(correction: str, trigger: str) -> tuple:
-    """(share of the trigger's words the correction uses, shared count)."""
-    words_trigger = trigger_words(trigger)
-    if not words_trigger:
-        return 0.0, 0
-    shared = words_trigger & trigger_words(correction)
-    return len(shared) / len(words_trigger), len(shared)
-
-
-def repeat_of(correction: str) -> tuple:
-    """The stored lesson this correction repeats, as (lesson_id, coverage).
-
-    A match means a lesson already said this and the behaviour happened anyway,
-    so prose has been tried and failed. The gate then asks for a refinement
-    AND an enforcement rule instead of another note.
-
-    Read-only, short timeout, and every failure returns no match. This runs on
-    the user's prompt, so it must never block the turn or raise.
-    """
-    base = os.environ.get("MGCP_DATA_DIR", str(Path.home() / ".mgcp"))
-    db_path = Path(base) / "lessons.db"
-    try:
-        import sqlite3
-
-        conn = sqlite3.connect(
-            f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
-        try:
-            rows = conn.execute("SELECT id, trigger FROM lessons").fetchall()
-        finally:
-            conn.close()
-    except Exception:  # noqa: BLE001 - a missing or locked store is not an error here
-        return "", 0.0
-    best_id, best_share = "", 0.0
-    for lesson_id, trigger in rows:
-        share, shared = trigger_coverage(correction, trigger or "")
-        if shared < MIN_SHARED_TRIGGER_WORDS or share < REPEAT_COVERAGE_FLOOR:
-            continue
-        if share > best_share:
-            best_id, best_share = str(lesson_id), share
-    return best_id, best_share
-
 
 def arm_correction(state: dict, prompt: str, session_id: str) -> dict:
     """Record a correction in this turn's state, or clear any stale one.
@@ -276,13 +203,10 @@ def arm_correction(state: dict, prompt: str, session_id: str) -> dict:
     marker, sentence = correction_match(prompt)
     if not marker:
         return {}
-    lesson_id, coverage = repeat_of(sentence)
     pending = {
         "marker": marker,
         "sentence": sentence,
         "session_id": session_id,
-        "repeat_of": lesson_id,
-        "coverage": round(coverage, 3),
     }
     state["turn_correction"] = pending
     return pending

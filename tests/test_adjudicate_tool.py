@@ -158,8 +158,6 @@ class TestWhichGateTheVerdictAnswers:
                 "marker": marker,
                 "sentence": "If i asked you to rewrite this",
                 "session_id": "s1",
-                "repeat_of": "",
-                "coverage": 0.0,
             },
         }))
 

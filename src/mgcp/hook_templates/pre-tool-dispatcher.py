@@ -107,15 +107,10 @@ ADJUDICATE_TOOL = "mcp__mgcp__adjudicate_apology_gate"
 # no denial, so a second copy of the switch could only disagree with itself.
 CORRECTION_BYPASS_SCOPE = "correction"
 REFINE_LESSON_TOOL = "mcp__mgcp__refine_lesson"
-ADD_RULE_TOOL = "mcp__mgcp__add_enforcement_rule"
-
 # A correction is answered by new knowledge OR by a refinement. The apology
 # gate accepts only add_lesson, which gate-comply-exit-forces-add-over-refine
 # records as forcing a near-duplicate when the right write was an edit.
 CORRECTION_WRITE_TOOLS = {ADD_LESSON_TOOL, REFINE_LESSON_TOOL}
-# A repeat is answered by a refinement AND a gate, because the lesson already
-# existed and the behaviour happened anyway.
-CORRECTION_REPEAT_TOOLS = {REFINE_LESSON_TOOL, ADD_RULE_TOOL}
 # Read-only memory calls, permitted while a correction is armed. The gate's
 # first live fire was a false positive on a conditional, "If i asked you to
 # rewrite all of MGCP", and it denied read_soliloquy, get_project_context and
@@ -134,16 +129,8 @@ MEMORY_READ_TOOLS = {
     "mcp__mgcp__get_lesson",
 }
 CORRECTION_PERMITTED = (
-    CORRECTION_WRITE_TOOLS | MEMORY_READ_TOOLS | {ADD_RULE_TOOL, ADJUDICATE_TOOL}
+    CORRECTION_WRITE_TOOLS | MEMORY_READ_TOOLS | {ADJUDICATE_TOOL}
 )
-
-# Where a missed marker is recorded for later promotion. Appending here changes
-# no behaviour on purpose: automatic marker growth would be a mechanism that
-# edits its own detector, and every mechanism added to this gate has generated
-# roughly two more.
-CORRECTION_CANDIDATES_FILE = Path(
-    os.environ.get("MGCP_DATA_DIR", str(Path.home() / ".mgcp"))
-) / "correction_candidates.jsonl"
 
 # Tool-discovery calls, which a deferred-tool harness must make BEFORE it can
 # call add_lesson at all. Gating discovery gates the exits themselves, which
@@ -535,68 +522,30 @@ def _pending_correction(state: dict, session_id) -> dict:
 def _correction_satisfied(pending: dict, called: set) -> bool:
     """Whether this turn has paid for the correction.
 
-    A first offence takes a lesson or a refinement. A repeat takes a
-    refinement AND an enforcement rule, because the lesson was already there.
+    One lesson or one refinement pays. The escalation ladder that asked for
+    two calls on a repeat was removed: it read lesson triggers out of SQLite
+    from inside the hook, it missed about two in five real repeats by its own
+    measurement, and it scored the correction that motivated it as a first
+    offence. Deciding that a repeat needs an enforcement rule is a judgement,
+    and the agent can make it after writing the lesson.
     """
-    if pending.get("repeat_of"):
-        return CORRECTION_REPEAT_TOOLS.issubset(called)
     return bool(CORRECTION_WRITE_TOOLS & called)
-
-
-def _log_variant_candidate(ctx, sentence: str) -> None:
-    """Record a correction the markers missed. Changes no behaviour.
-
-    The two arming sources label each other. Assistant prose conceding an
-    error while NO marker matched the user's prompt is the one observable
-    signature of a missed variant, and it is the only signal that exists for
-    the phrasings nobody has thought of yet. Promotion stays a human or tool
-    decision, so the detector never edits itself.
-    """
-    try:
-        import datetime
-
-        prompt = _last_user_prompt(ctx.transcript_path)
-        if not prompt:
-            return
-        CORRECTION_CANDIDATES_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(CORRECTION_CANDIDATES_FILE, "a") as fh:
-            fh.write(json.dumps({
-                "ts": datetime.datetime.now(datetime.UTC).isoformat(),
-                "session_id": ctx.session_id,
-                "user_prompt": prompt,
-                "assistant_sentence": sentence,
-            }) + "\n")
-    except Exception:  # mgcp: allow-broad-except candidate logging must never fail the hook
-        pass
 
 
 def _deny_correction(ctx, pending: dict) -> None:
     """Refuse this call until the correction is answered."""
-    lesson_id = pending.get("repeat_of") or ""
-    if lesson_id:
-        instruction = (
-            f"This repeats '{lesson_id}', a lesson you already have. Prose has "
-            "been tried and the behaviour happened anyway, so TWO calls are "
-            f"required: mcp__mgcp__refine_lesson on '{lesson_id}', and "
-            "mcp__mgcp__add_enforcement_rule adding a gate that catches it "
-            "mechanically."
-        )
-    else:
-        instruction = (
-            "Call mcp__mgcp__add_lesson with what you should do differently, "
-            "or mcp__mgcp__refine_lesson if a lesson already covers it."
-        )
     _deny([
         "[correction-requires-knowledge-write] The user's message corrected "
-        f"you. {instruction} To contest, call "
+        "you. Call mcp__mgcp__add_lesson with what you should do differently, "
+        "or mcp__mgcp__refine_lesson if a lesson already covers it. "
+        "To contest, call "
         "mcp__mgcp__adjudicate_apology_gate with the flagged text, a verdict "
         "and your reasoning, which goes on the audit record. Bypass: include "
         "MGCP_BYPASS:correction in the next user prompt."
     ], audit={"gate": "correction", "tool_denied": ctx.tool_name,
               "session_id": ctx.session_id,
               "pattern": pending.get("marker", ""),
-              "flagged_sentence": pending.get("sentence", ""),
-              "repeat_of": lesson_id})
+              "flagged_sentence": pending.get("sentence", "")})
 
 
 def _correction_gate(ctx, state, bypass_scopes):
@@ -1482,11 +1431,6 @@ def _deny_unless_apology_answered(ctx, state):
     matched_pattern, flagged_sentence, answered = _latest_apology(ctx.transcript_path)
     if not matched_pattern or answered:
         return
-    # The two arming sources label each other. Assistant prose conceded an
-    # error here; if no marker matched the user's prompt, the marker list
-    # missed a variant and that pairing is the only evidence of it.
-    if not _pending_correction(state, ctx.session_id):
-        _log_variant_candidate(ctx, flagged_sentence)
     _deny([
         "[apology-requires-add-lesson] You apologized in this "
         "turn. Two exits: (1) COMPLY -- call "

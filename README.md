@@ -849,11 +849,6 @@ of its life. Reading the store is never a way around writing to it, and
 `get_lesson` is open because a repeat asks for a refinement that must not be
 written blind.
 
-A correction that repeats a stored note costs more. The hook ranks your sentence
-against the trigger of every stored note and treats 40% word coverage as a
-repeat. A repeat needs `refine_lesson` and `add_enforcement_rule`, because the
-note was already there and the behaviour happened anyway. Prose has been tried.
-
 The line between a correction and a redirect was drawn before the patterns were
 written. "Use sqlite instead" chooses between options that were open, and arms
 nothing. "I told you to use sqlite" reports a broken instruction, and owes a
@@ -863,34 +858,24 @@ Three limits, stated plainly:
 
 - The gate arms on about one real turn in 28. That was measured over 1,362 of
   the operator's own past prompts, as counts only, with no prompt text printed.
-- The repeat test under-fires. 19% of stored notes have a trigger too long for
-  one sentence to cover 40% of it, so about two in five real repeats ask for a
-  new note instead of a refinement and a rule. The threshold is not retuned yet.
-  The `arm` records are the first real data a calibration could use, and tuning
-  a threshold on one example is how the earlier attempts failed.
+- The patterns read words, not mood. The first live arming was a false positive
+  on 2026-10-20: "If i asked you to rewrite this" matched a pattern written for
+  "I asked you to do this", and a conditional is a question. The patterns are
+  not retuned on one example, which is how the earlier attempts failed.
 - The regression corpus is authored, and it scores 1.000 on both recall and
   precision. Read that as close to worthless. One agent wrote the corpus and
   then wrote the patterns against it. The live rate of contested fires is the
   honest test.
 
-The dashboard prints that live rate. The Enforcement view shows contested
-armings against total armings, next to the bar of 0.30 that was written before
-any data existed. Below 20 armings it marks the rate undecidable, because a rate
-of 1.00 over one arming is a true figure and not yet a verdict. The first live
-arming was a false positive, on 2026-10-20. The marker was not changed, and
-[docs/scope-correction-armed-gate.md](docs/scope-correction-armed-gate.md)
-records why.
+The dashboard's Enforcement view lists every arming with the sentence that
+matched. The bar for dropping the gate is a contest rate of 0.30 over 20 or more
+armings, written before any data existed, and the audit log answers it with one
+`jq` command over the `arm` and `adjudication` rows.
 
 `"correction_gate": false` in `~/.mgcp/config.json` turns the arming off and
 leaves every other gate alone. The bar for keeping the gate, and the conditions
 for dropping it, were written down before any measurement, in
 [docs/scope-correction-armed-gate.md](docs/scope-correction-armed-gate.md).
-
-Phrasings the patterns miss are recorded rather than learned. When the model's
-own words concede an error and no pattern matched your prompt, the pair is
-appended to `~/.mgcp/correction_candidates.jsonl`. Nothing is promoted
-automatically, because a detector that edits its own patterns is a detector
-nobody can review.
 
 ### Intents compile to portable skills
 

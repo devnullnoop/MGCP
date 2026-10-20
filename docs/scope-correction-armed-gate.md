@@ -196,6 +196,31 @@ rows written after it. What changed is the price of a fire: a false arm now
 costs one adjudication call instead of a session's memory. That is what makes
 waiting for twenty rows affordable.
 
+## Cut back, 2026-10-20
+
+The operator named surface as the problem across three sessions. Measured: the
+gate cost 555 net source lines in the session that built it and 130 in the
+session that fixed it, 685 in all, with about 640 lines of tests. Its live
+record at that point was one arming, which was false, four denials from that
+one arming, zero true positives and zero lessons captured.
+
+Three parts were removed, about 130 source lines and 350 test lines:
+
+| Removed | Size | Why |
+|---|---|---|
+| The escalation ladder (`trigger_words`, `trigger_coverage`, `repeat_of`) | 47 lines | It read lesson triggers out of SQLite from inside a hook. By the measurement published above it missed about two in five real repeats, and it scored the correction that motivated it as a first offence. Deciding that a repeat needs an enforcement rule is a judgement the agent can make after writing the lesson. |
+| The missed-variant log (`_log_variant_candidate`) | 26 lines | `correction_candidates.jsonl` was never created, so it recorded nothing in its whole life. Nothing read it either. |
+| The dashboard contest rate | about 60 lines | The audit log answers the drop criterion with one `jq` command. A rate nobody asked for does not need an endpoint, a tile and a callout. |
+
+What remains is the arming, the denial, the two write exits, the contest exit
+and the four permitted memory reads. That is the part the evidence supports:
+the arming source is text the agent cannot author, which is the one finding
+that survived five attempts at this problem.
+
+The markers and the kill switch are unchanged, so the arming rate and every
+`arm` row written so far stay comparable. The pre-registered live bar below
+still applies and is still read from the log.
+
 ## Verification
 
 - 41 new tests in `tests/test_correction_gate.py`, and the full suite at

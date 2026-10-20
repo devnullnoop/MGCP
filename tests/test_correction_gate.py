@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import sqlite3
 import subprocess
 import sys
 import typing
@@ -98,85 +97,6 @@ class TestMarkerCalibration:
             "That looks fine. you forgot the version bump though.")
         assert marker
         assert sentence == "you forgot the version bump though."
-
-
-class TestTriggerOverlapAgreement:
-    def test_the_tokenizer_matches_data_ops(self, prompt_hook):
-        """A second copy is a copy that drifts, so pin it.
-
-        The hook cannot import mgcp, so the tokenizer is duplicated. This is
-        the only thing keeping the two honest.
-        """
-        from mgcp.data_ops import trigger_words as canonical
-
-        for text in [
-            "git commit before pushing to the remote",
-            "A, an, the: all noise. Keep 'qdrant' and 'lock'.",
-            "x y z ab abc 123 4567",
-            "",
-        ]:
-            assert prompt_hook.trigger_words(text) == canonical(text), text
-
-    def test_coverage_is_asymmetric_on_the_trigger(self, prompt_hook):
-        """The denominator is the TRIGGER, not the union.
-
-        find_duplicates scores intersection over union, which is right for two
-        triggers of similar length. A correction is a sentence, so a union
-        denominator would put every real repeat near zero.
-        """
-        trigger = "apology gate circumvention"
-        correction = (
-            "I caught you circumventing the apology gate again, and this is "
-            "the second time, with a lot of extra words to dilute any union.")
-        share, shared = prompt_hook.trigger_coverage(correction, trigger)
-        assert shared == 2
-        assert share == pytest.approx(2 / 3)
-
-        from mgcp.data_ops import trigger_overlap
-
-        union_share, _ = trigger_overlap(correction, trigger)
-        assert union_share < share
-
-    def test_an_empty_trigger_covers_nothing(self, prompt_hook):
-        assert prompt_hook.trigger_coverage("anything at all", "") == (0.0, 0)
-
-
-class TestRepeatLookup:
-    @staticmethod
-    def _store(tmp_path: Path, rows: list) -> Path:
-        db = tmp_path / "lessons.db"
-        conn = sqlite3.connect(db)
-        conn.execute("CREATE TABLE lessons (id TEXT, trigger TEXT)")
-        conn.executemany("INSERT INTO lessons VALUES (?, ?)", rows)
-        conn.commit()
-        conn.close()
-        return db
-
-    def test_a_repeat_names_the_lesson_that_already_existed(
-            self, prompt_hook, tmp_path, monkeypatch):
-        self._store(tmp_path, [
-            ("no-reflexive-apology", "apology reflexive filler regret"),
-            ("unrelated", "qdrant embedded directory lock"),
-        ])
-        monkeypatch.setenv("MGCP_DATA_DIR", str(tmp_path))
-        lesson_id, share = prompt_hook.repeat_of(
-            "you keep writing reflexive filler regret instead of an apology "
-            "that pays for itself")
-        assert lesson_id == "no-reflexive-apology"
-        assert share >= prompt_hook.REPEAT_COVERAGE_FLOOR
-
-    def test_one_shared_word_is_not_a_repeat(
-            self, prompt_hook, tmp_path, monkeypatch):
-        """Two shared words minimum, for the reason find_duplicates has it."""
-        self._store(tmp_path, [("solo", "apology")])
-        monkeypatch.setenv("MGCP_DATA_DIR", str(tmp_path))
-        assert prompt_hook.repeat_of("that apology again") == ("", 0.0)
-
-    def test_a_missing_store_is_not_an_error(
-            self, prompt_hook, tmp_path, monkeypatch):
-        """This runs on the user's prompt. It must never raise or block."""
-        monkeypatch.setenv("MGCP_DATA_DIR", str(tmp_path / "nothing-here"))
-        assert prompt_hook.repeat_of("you forgot the version bump") == ("", 0.0)
 
 
 class TestArming:
@@ -278,8 +198,7 @@ class TestEnforcement:
 
     FIRST = {"marker": r"\byou (?:just )?(?:broke)\b",
              "sentence": "you broke the build",
-             "session_id": "s1", "repeat_of": "", "coverage": 0.0}
-    REPEAT = dict(FIRST, repeat_of="run-tests-before-push", coverage=0.6)
+             "session_id": "s1"}
 
     def test_an_unanswered_correction_denies_an_unrelated_call(self, tmp_path):
         r = self._run(tmp_path, pending=self.FIRST)
@@ -291,7 +210,6 @@ class TestEnforcement:
     @pytest.mark.parametrize("tool", [
         "mcp__mgcp__add_lesson",
         "mcp__mgcp__refine_lesson",
-        "mcp__mgcp__add_enforcement_rule",
         "mcp__mgcp__adjudicate_apology_gate",
         "ToolSearch",
     ])
@@ -301,7 +219,7 @@ class TestEnforcement:
         This gate's own history cost 183,000 tokens and zero output to one
         workflow that could not reach the tool reporting its results.
         """
-        r = self._run(tmp_path, tool_name=tool, pending=self.REPEAT)
+        r = self._run(tmp_path, tool_name=tool, pending=self.FIRST)
         assert r.stdout.strip() == "", f"{tool} was denied: {r.stdout}"
 
     @pytest.mark.parametrize("tool", [
@@ -322,7 +240,7 @@ class TestEnforcement:
         get_lesson is here because a repeat demands refine_lesson, and a
         refinement written without reading the lesson is worse than none.
         """
-        r = self._run(tmp_path, tool_name=tool, pending=self.REPEAT)
+        r = self._run(tmp_path, tool_name=tool, pending=self.FIRST)
         assert r.stdout.strip() == "", f"{tool} was denied: {r.stdout}"
 
     def test_the_memory_reads_did_not_open_the_gate_generally(self, tmp_path):
@@ -353,23 +271,6 @@ class TestEnforcement:
                       tools=["mcp__mgcp__refine_lesson"])
         assert r.stdout.strip() == ""
 
-    def test_a_repeat_is_not_paid_by_a_refinement_alone(self, tmp_path):
-        """The ladder. A lesson existed and the behaviour happened anyway."""
-        r = self._run(tmp_path, pending=self.REPEAT,
-                      tools=["mcp__mgcp__refine_lesson"])
-        assert "correction-requires-knowledge-write" in r.stdout
-        assert "run-tests-before-push" in r.stdout
-
-    def test_a_repeat_is_paid_by_a_refinement_and_a_rule(self, tmp_path):
-        r = self._run(tmp_path, pending=self.REPEAT, tools=[
-            "mcp__mgcp__refine_lesson", "mcp__mgcp__add_enforcement_rule"])
-        assert r.stdout.strip() == ""
-
-    def test_a_lesson_alone_does_not_pay_a_repeat(self, tmp_path):
-        r = self._run(tmp_path, pending=self.REPEAT,
-                      tools=["mcp__mgcp__add_lesson"])
-        assert "correction-requires-knowledge-write" in r.stdout
-
     def test_the_bypass_scope_opens_it(self, tmp_path):
         r = self._run(tmp_path, pending=self.FIRST, bypass=["correction"])
         assert r.stdout.strip() == ""
@@ -398,14 +299,13 @@ class TestEnforcement:
         assert r.stdout.strip() == ""
 
     def test_the_denial_is_recorded_with_its_evidence(self, tmp_path):
-        self._run(tmp_path, pending=self.REPEAT)
+        self._run(tmp_path, pending=self.FIRST)
         rows = [json.loads(line) for line
                 in (tmp_path / "gate_audit.jsonl").read_text().splitlines()
                 if line.strip()]
         armed = [r for r in rows if r.get("gate") == "correction"]
         assert armed, rows
         assert armed[-1]["flagged_sentence"] == "you broke the build"
-        assert armed[-1]["repeat_of"] == "run-tests-before-push"
 
 
 class TestPreconditionTypeParity:

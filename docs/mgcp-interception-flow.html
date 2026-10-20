@@ -237,14 +237,6 @@ flowchart TB
   3.6% of real user turns, which is about one turn in 28. A redirect of an open choice is not a
   correction: "use sqlite instead" arms nothing, and "i told you to use sqlite" arms the gate.
 </p>
-<p>
-  The ladder reads stored lesson triggers with stdlib <code>sqlite3</code> and ranks them by the
-  share of each trigger's words the correction uses, with a floor of 0.4 and at least two shared
-  words. A match means a lesson already existed and the behaviour happened anyway, so prose has
-  been tried and the exit rises to a refinement plus a new enforcement rule. The measure is
-  asymmetric on purpose. The intersection-over-union that <code>find_duplicates</code> uses puts
-  every real repeat near zero, because a sentence holds far more words than a trigger.
-</p>
 
 <h2 id="state">3. Per-turn state — one file</h2>
 <p>
@@ -298,7 +290,7 @@ flowchart LR
   <tr><td><code>deny</code></td><td><code>gate</code> (<code>rules</code>|<code>apology</code>|<code>correction</code>), <code>tool_denied</code>, <code>rules</code>, <code>pattern</code>, <code>flagged_sentence</code>, <code>session_id</code></td><td>A tool call was refused</td></tr>
   <tr><td><code>would_deny</code></td><td>the same fields as <code>deny</code></td><td>An audit-mode rule allowed the call and recorded the refusal it would have made</td></tr>
   <tr><td><code>comply</code></td><td><code>pattern</code>, <code>flagged_sentence</code>, <code>lesson_id</code></td><td>The apology gate was satisfied by a lesson or a refinement</td></tr>
-  <tr><td><code>arm</code></td><td><code>pattern</code>, <code>flagged_sentence</code>, <code>repeat_of</code>, <code>coverage</code>, <code>session_id</code></td><td>The user's prompt armed the correction gate</td></tr>
+  <tr><td><code>arm</code></td><td><code>pattern</code>, <code>flagged_sentence</code>, <code>session_id</code></td><td>The user's prompt armed the correction gate</td></tr>
   <tr><td><code>adjudication</code></td><td><code>gate</code> (<code>apology</code>|<code>correction</code>), <code>verdict</code>, <code>flagged_sentence</code>, <code>reasoning</code>, <code>correction_marker</code></td><td>The fire was contested or confirmed on the record</td></tr>
   <tr><td><code>human_bypass</code></td><td><code>scopes</code></td><td>A human typed <code>MGCP_BYPASS</code></td></tr>
 </table>
@@ -418,15 +410,6 @@ flowchart TB
 </p>
 
 <h2 id="gaps">8. Remaining gaps</h2>
-<p class="gap">
-  <strong>The correction ladder under-fires.</strong> A repeat is found by covering 40% of a
-  stored lesson's trigger words. Measured over 325 live lessons, 11% need two shared words or
-  fewer, 48% need three or four, and 19% need eight or more, which one sentence cannot supply.
-  So roughly two in five real repeats score as a first offence and ask only for a lesson. The
-  measure is not retuned yet, because tuning a threshold on the one example in front of you is
-  how the earlier attempts failed. The <code>arm</code> rows accumulate the labelled pairs a
-  calibration needs.
-</p>
 <p class="gap">
   <strong>The markers do not read mood.</strong> The first live arming was a false positive on
   2026-10-20. <code>\bi (?:told|asked) you\b</code> matched "If i asked you to rewrite all of

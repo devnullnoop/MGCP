@@ -313,7 +313,7 @@ async function enforcement(main) {
       ${tile({ label: 'Contested', value: num(t.adjudication), sub: 'on the record', meter: contestRate })}
       ${tile({ label: 'Sessions affected', value: num(t.sessions_affected) })}
       ${tile({ label: 'Armed by the user', value: num(t.arm),
-               sub: `${num(t.arm_repeats)} repeat · ${num(t.arm_contested)} contested` })}
+               sub: `${num(t.correction_denials)} refused a call` })}
     </div>
 
     <div class="grid" style="margin-top:1rem">
@@ -355,44 +355,15 @@ async function enforcement(main) {
       refused a call.</b>
       An arming is not a denial. The gate arms from the user's own prompt, so the row is written
       whenever the user corrects the agent, and the agent usually writes the lesson before it
-      reaches a gated tool. ${num(t.arm_repeats)} armings matched a stored lesson, which raises
-      the exit to a refinement plus a new rule. Read the contest rate on these fires, not the
-      precision claimed in <code>docs/scope-correction-armed-gate.md</code>. One agent wrote both
-      the corpus and the markers there, so the live rate is the only honest number.
+      reaches a gated tool. Read the contested fires below, not the precision claimed in
+      <code>docs/scope-correction-armed-gate.md</code>. One agent wrote both the corpus and the
+      markers there, so the live record is the only honest number.
     </div>` : ''}
 
-    ${audit.contest && audit.contest.arm ? `<div class="callout">
-      <b>${num(audit.contest.contested)} of ${num(audit.contest.arm)} armings were contested, a
-      rate of ${pct(audit.contest.rate || 0, 0)}.</b>
-      The bar for dropping this gate is ${pct(audit.contest.bar, 0)} over
-      ${audit.contest.min_arms} or more armings, and it was written before any data existed.
-      ${audit.contest.decidable
-        ? (audit.contest.rate >= audit.contest.bar
-            ? `${status('critical', 'at or over the bar')} The pre-registered answer is to drop
-               the feature, not to retune the markers.`
-            : status('good', 'under the bar'))
-        : `${status('warn', 'not yet decidable')} The sample is under ${audit.contest.min_arms}
-           armings. This rate is a true figure and not yet a verdict, and tuning a detector on a
-           sample this size is how the five attempts in
-           <code>docs/apology-gate-what-worked.md</code> failed.`}
-      Contests of an apology fire are counted separately, because one adjudication call opens
-      both gates and the audit row names which one it answers.
-    </div>` : ''}
 
-    <div class="grid cols-2" style="margin-top:1rem">
-      <section class="card">
-        <h2>Which markers arm</h2>
-        <p class="note">${num(t.arm_markers_fired)} correction markers have ever matched a real
-          prompt. The marker list is longer than this, and the rest are untested rather than
-          proven. A marker that draws most of the armings is carrying the list, so read its
-          sentences before you trust the total. The count is not hardcoded here, because a
-          number in two places drifts.</p>
-        <div id="c-arm"></div>
-      </section>
+    <div class="grid" style="margin-top:1rem">
       ${card('Corrections the user made', `Each arming with the sentence that matched and the
-        lesson it repeats. A blank lesson means the ladder scored a first offence, which it also
-        does when a stored lesson's trigger is too long for one sentence to cover.`,
-        '<div id="t-arm"></div>')}
+        marker that matched it. An arming is not a denial.`, '<div id="t-arm"></div>')}
     </div>
 
     <div class="grid" style="margin-top:1rem">
@@ -444,18 +415,11 @@ async function enforcement(main) {
     { key: 'denials', label: 'Denials', num: true },
   ], { sortBy: 'denials', desc: true });
 
-  barsH(document.getElementById('c-arm'), (audit.arm_markers || []).map(
-    (r) => ({ ...r, marker: esc(r.marker) })), { label: 'marker', value: 'armings' });
-
   document.getElementById('t-arm').innerHTML = (audit.armings || []).length
     ? table(audit.armings, [
       { key: 'ts', label: 'When', render: (r) => esc(shortDate(r.ts)) },
       { key: 'flagged', label: 'What the user said', render: (r) => esc(r.flagged) },
       { key: 'marker', label: 'Marker', render: (r) => `<code>${esc(r.marker || '')}</code>` },
-      { key: 'repeat_of', label: 'Repeats', render: (r) => (r.repeat_of
-        ? `<a class="id" href="#/curate?lesson=${encodeURIComponent(r.repeat_of)}">${esc(r.repeat_of)}</a>`
-        : status('good', 'first')) },
-      { key: 'coverage', label: 'Coverage', num: true, render: (r) => pct(r.coverage, 0) },
     ], { sortBy: 'ts', desc: true })
     : '<div class="empty">No corrections recorded.</div>';
 

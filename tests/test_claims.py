@@ -999,9 +999,14 @@ def test_C36_readme_correction_gate_description_matches_the_shipped_hooks():
     )
     assert "22 word patterns" in section
 
-    floor = prompt_hook["REPEAT_COVERAGE_FLOOR"]
-    assert floor == 0.4, f"repeat floor is {floor}; README says 40% word coverage"
-    assert "40% word coverage" in section
+    # The escalation ladder is gone. It read lesson triggers out of SQLite from
+    # inside the hook, it missed about two in five real repeats, and it scored
+    # the correction that motivated it as a first offence. A README that still
+    # promised it would be promising a mechanism that is not there.
+    for gone in ("REPEAT_COVERAGE_FLOOR", "MIN_SHARED_TRIGGER_WORDS",
+                 "trigger_coverage", "repeat_of"):
+        assert gone not in prompt_hook, f"{gone} is back in the prompt hook"
+    assert "40% word coverage" not in section
 
     # The kill switch the README promises has to be the key the hook reads.
     assert '"correction_gate": false' in section
@@ -1012,9 +1017,8 @@ def test_C36_readme_correction_gate_description_matches_the_shipped_hooks():
     assert hook_ns["CORRECTION_BYPASS_SCOPE"] == "correction"
     short = {t.split("__")[-1] for t in hook_ns["CORRECTION_WRITE_TOOLS"]}
     assert short == {"add_lesson", "refine_lesson"}, short
-    repeat = {t.split("__")[-1] for t in hook_ns["CORRECTION_REPEAT_TOOLS"]}
-    assert repeat == {"refine_lesson", "add_enforcement_rule"}, repeat
-    for tool in short | repeat:
+    assert "CORRECTION_REPEAT_TOOLS" not in hook_ns
+    for tool in short:
         assert f"`{tool}`" in section, f"README does not name {tool} as an exit"
 
     # The reads the README promises stay open have to be the set the hook
@@ -1028,15 +1032,12 @@ def test_C36_readme_correction_gate_description_matches_the_shipped_hooks():
         assert f"`{tool}`" in section, (
             f"README does not name {tool} as open while the gate is armed")
 
-    # The bar the dashboard publishes has to be the bar the scope document
+    # The bar the README quotes has to be the bar the scope document
     # pre-registered. A bar that moves after the fact is not a bar.
-    from mgcp.web_server import CONTEST_DROP_RATE, CONTEST_MIN_ARMS
-
     scope = (REPO / "docs" / "scope-correction-armed-gate.md").read_text()
-    assert f"over {CONTEST_MIN_ARMS} or more `arm` rows" in scope
-    assert f"{CONTEST_DROP_RATE:.2f} or more" in scope
-    assert f"bar of {CONTEST_DROP_RATE:.2f}" in section
-    assert f"Below {CONTEST_MIN_ARMS} armings" in section
+    assert "over 20 or more `arm` rows" in scope
+    assert "0.30 or more" in scope
+    assert "0.30 over 20 or more" in section
 
 
 def test_every_store_honours_MGCP_DATA_DIR(monkeypatch, tmp_path):

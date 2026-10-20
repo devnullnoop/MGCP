@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed: the correction gate's escalation ladder and its instrumentation
+
+Hook payload 28. About 130 source lines and 350 test lines out. The operator
+named surface as the problem across three sessions, and the measurement backed
+them: the gate cost 685 net source lines over two sessions and had one arming,
+which was false, zero true positives and zero lessons captured.
+
+- **The escalation ladder is gone**, 47 lines. It read lesson triggers out of
+  SQLite from inside a hook, it missed about two in five real repeats by the
+  figure published in the same commit that shipped it, and it scored the
+  correction that motivated it as a first offence. A correction is now paid by
+  one `add_lesson` or one `refine_lesson`. Deciding that a repeat also needs an
+  enforcement rule is a judgement, and the agent can make it after the write.
+- **The missed-variant log is gone**, 26 lines. `correction_candidates.jsonl`
+  was never created, so it recorded nothing and nothing read it.
+- **The dashboard contest rate is gone**, about 60 lines. The audit log answers
+  the drop criterion with one `jq` command over the `arm` and `adjudication`
+  rows. The Enforcement view keeps the armings table, which shows what the user
+  typed, and that is the only part of the surface with a reader.
+- **The markers and the kill switch are unchanged**, so the arming rate and
+  every `arm` row written so far stay comparable across the cut.
+
 ### Fixed: the correction gate's first live fire
 
 Hook payload 27. The gate armed once after deployment, and that arming was a

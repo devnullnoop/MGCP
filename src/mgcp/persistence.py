@@ -1284,6 +1284,14 @@ class LessonStore:
             logger.debug(f"Saved workflow: {workflow.id}")
             return workflow.id
 
+    async def delete_workflow(self, workflow_id: str) -> bool:
+        """Delete a workflow and its steps. Returns True if a row was deleted."""
+        async with self._connection(commit=True) as conn:
+            cursor = await conn.execute(
+                "DELETE FROM workflows WHERE id = ?", (workflow_id,)
+            )
+            return cursor.rowcount > 0
+
     async def get_workflow(self, workflow_id: str) -> Workflow | None:
         """Get a workflow by ID."""
         async with self._connection() as conn:

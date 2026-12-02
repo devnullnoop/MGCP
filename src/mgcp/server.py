@@ -1848,6 +1848,17 @@ async def update_workflow(
     return f"Updated workflow '{workflow_id}' (v{workflow.version}):\n" + "\n".join(f"  • {u}" for u in updates)
 
 
+def _step_items(value: str | list[str]) -> list[str]:
+    """Turn a checklist or outputs argument into its items.
+
+    A list is taken item by item, so an item can contain a comma. A string is
+    split on commas, which is the older form and cannot carry one: the item
+    "listed (add, find, change)" arrived as three broken items.
+    """
+    parts = value.split(",") if isinstance(value, str) else value
+    return [p.strip() for p in parts if p.strip()]
+
+
 @mcp.tool()
 async def add_workflow_step(
     workflow_id: str,
@@ -1856,10 +1867,14 @@ async def add_workflow_step(
     description: str,
     order: int,
     guidance: str = "",
-    checklist: str = "",
-    outputs: str = "",
+    checklist: str | list[str] = "",
+    outputs: str | list[str] = "",
 ) -> str:
     """Add a step to an existing workflow.
+
+    The step takes the position `order`. A step already at that position, and
+    every step after it, moves down by one. A step ID that already exists is
+    refused and nothing is written.
 
     Args:
         workflow_id: The workflow to add the step to
@@ -1868,8 +1883,10 @@ async def add_workflow_step(
         description: What happens in this step
         order: Position in workflow (1, 2, 3...)
         guidance: Detailed guidance for this step
-        checklist: Comma-separated items to verify before moving to next step
-        outputs: Comma-separated expected outputs/artifacts
+        checklist: Items to verify before moving to next step. Pass a list.
+            A plain string is split on commas, so use a list when an item
+            contains a comma.
+        outputs: Expected outputs/artifacts. A list, or a comma-separated string.
     """
     store, graph, telemetry = await _ensure_initialized()
 
@@ -1888,15 +1905,198 @@ async def add_workflow_step(
         description=description,
         order=order,
         guidance=guidance,
-        checklist=[c.strip() for c in checklist.split(",") if c.strip()] if checklist else [],
-        outputs=[o.strip() for o in outputs.split(",") if o.strip()] if outputs else [],
+        checklist=_step_items(checklist),
+        outputs=_step_items(outputs),
     )
+
+    # Two steps with one order number have no defined sequence, so an insert
+    # at a taken position moves that step and the ones after it down.
+    if workflow.get_step_by_order(order):
+        for other in workflow.steps:
+            if other.order >= order:
+                other.order += 1
 
     workflow.steps.append(step)
     workflow.steps.sort(key=lambda s: s.order)
 
     await store.save_workflow(workflow)
     return f"Added step '{name}' (order {order}) to workflow '{workflow.name}'"
+
+
+def _renumber_steps(workflow: Workflow) -> None:
+    """Number the steps 1, 2, 3 in their current list order.
+
+    get_next_step finds the step whose order is one higher, so a gap in the
+    numbers ends the workflow early.
+    """
+    for position, step in enumerate(workflow.steps, start=1):
+        step.order = position
+
+
+def _active_workflow_state() -> tuple[str, str]:
+    """Return the workflow and step the hook is replaying, or two empty strings."""
+    from .reminder_state import load_state
+
+    state = load_state()
+    if state.get("workflow_complete"):
+        return "", ""
+    return state.get("active_workflow") or "", state.get("current_step") or ""
+
+
+def _edit_step(
+    step: WorkflowStep, text: dict[str, str], lists: dict[str, list[str] | None]
+) -> list[str]:
+    """Apply the given fields to a step and return what changed.
+
+    An empty string or a None list means the caller left that field out.
+    """
+    updates = []
+    for field, value in text.items():
+        if value:
+            setattr(step, field, value)
+            updates.append(field)
+    for field, items in lists.items():
+        if items is not None:
+            setattr(step, field, _step_items(items))
+            updates.append(f"{field} ({len(getattr(step, field))} items)")
+    return updates
+
+
+@mcp.tool()
+async def update_workflow_step(
+    workflow_id: str,
+    step_id: str,
+    name: str = "",
+    description: str = "",
+    guidance: str = "",
+    checklist: list[str] | None = None,
+    outputs: list[str] | None = None,
+    order: int = 0,
+) -> str:
+    """Edit a workflow step, or move it to a new position.
+
+    An argument you leave out keeps its stored value. The step ID and the
+    lessons linked to the step do not change.
+
+    Args:
+        workflow_id: The workflow that holds the step
+        step_id: The step to change
+        name: New name
+        description: New description
+        guidance: New guidance
+        checklist: Replacement checklist. An empty list removes every item.
+        outputs: Replacement outputs. An empty list removes every item.
+        order: New position (1, 2, 3...). The other steps keep their sequence
+            and all steps are renumbered from 1. A value past the end moves
+            the step last.
+    """
+    store, graph, telemetry = await _ensure_initialized()
+
+    workflow = await store.get_workflow(workflow_id)
+    if not workflow:
+        return f"Workflow not found: {workflow_id}"
+
+    step = workflow.get_step(step_id)
+    if not step:
+        valid = ", ".join(s.id for s in workflow.steps) or "none"
+        return f"Step '{step_id}' not found in workflow '{workflow_id}'. Its steps are: {valid}."
+
+    if order < 0:
+        return f"order must be 1 or higher, got {order}. Nothing was written."
+
+    updates = _edit_step(
+        step,
+        {"name": name, "description": description, "guidance": guidance},
+        {"checklist": checklist, "outputs": outputs},
+    )
+    if order:
+        workflow.steps.sort(key=lambda s: s.order)
+        workflow.steps.remove(step)
+        workflow.steps.insert(min(order, len(workflow.steps) + 1) - 1, step)
+        _renumber_steps(workflow)
+        updates.append(f"order {step.order} of {len(workflow.steps)}")
+
+    if not updates:
+        return f"No updates provided for step '{step_id}'."
+
+    workflow.version += 1
+    await store.save_workflow(workflow)
+    return f"Updated step '{step_id}' in workflow '{workflow_id}': " + ", ".join(updates)
+
+
+@mcp.tool()
+async def remove_workflow_step(workflow_id: str, step_id: str) -> str:
+    """Remove a step from a workflow.
+
+    The steps after it move up by one. The lessons linked to the step are
+    unlinked from it and stay in the store. The call is refused while the step
+    is the current step of the active workflow.
+
+    Args:
+        workflow_id: The workflow that holds the step
+        step_id: The step to remove
+    """
+    store, graph, telemetry = await _ensure_initialized()
+
+    workflow = await store.get_workflow(workflow_id)
+    if not workflow:
+        return f"Workflow not found: {workflow_id}"
+
+    step = workflow.get_step(step_id)
+    if not step:
+        valid = ", ".join(s.id for s in workflow.steps) or "none"
+        return f"Step '{step_id}' not found in workflow '{workflow_id}'. Its steps are: {valid}."
+
+    # The hook replays current_step every turn. Removing that step leaves an
+    # instruction that get_workflow_step can only answer "not found".
+    if _active_workflow_state() == (workflow_id, step_id):
+        return (
+            f"Step '{step_id}' is the current step of the active workflow. "
+            "Nothing was removed. Move to another step with update_workflow_state, "
+            "or pass workflow_complete=true, then remove it."
+        )
+
+    workflow.steps.sort(key=lambda s: s.order)
+    workflow.steps.remove(step)
+    _renumber_steps(workflow)
+    workflow.version += 1
+    await store.save_workflow(workflow)
+    return (
+        f"Removed step '{step_id}' from workflow '{workflow_id}'. "
+        f"{len(workflow.steps)} steps remain."
+    )
+
+
+@mcp.tool()
+async def delete_workflow(workflow_id: str) -> str:
+    """Delete a workflow and all its steps.
+
+    The lessons linked to its steps stay in the store. The call is refused
+    while the workflow is active, and while the search index is unavailable.
+
+    Args:
+        workflow_id: The workflow to delete
+    """
+    store, graph, telemetry = await _ensure_initialized()
+    # Same rule as delete_lesson: a search entry that outlives its record makes
+    # query_workflows recommend a workflow that get_workflow cannot load.
+    try:
+        vector_store, catalogue_vector = await _ensure_vector_stores()
+    except VectorStoreUnavailableError as exc:
+        return f"⚠️ {exc}"
+
+    if not await store.get_workflow(workflow_id):
+        return f"Workflow not found: {workflow_id}"
+
+    if _active_workflow_state()[0] == workflow_id:
+        return (
+            f"Workflow '{workflow_id}' is active. Nothing was deleted. "
+            "Call update_workflow_state with workflow_complete=true, then delete it."
+        )
+
+    await store.delete_workflow(workflow_id)
+    vector_store.remove_workflow(workflow_id)
+    return f"Deleted workflow: {workflow_id}"
 
 
 # ============================================================================

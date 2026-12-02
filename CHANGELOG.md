@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: tools to edit, move, remove and delete workflow steps
+
+The server has 54 tools, up from 51. A workflow could be created and extended,
+and nothing could change it afterwards.
+
+- **`update_workflow_step` edits a step or moves it.** It changes the name,
+  description, guidance, checklist and outputs. An `order` value moves the step
+  and renumbers every step from 1.
+- **`remove_workflow_step` removes a step** and closes the gap. It refuses the
+  current step of the active workflow, because the hook replays that step.
+- **`delete_workflow` deletes a workflow** from SQLite and the search index. It
+  refuses the active workflow. It also refuses while the index is unavailable.
+
+### Fixed: `add_workflow_step` kept two steps at one position
+
+- **An insert at a taken position now moves the later steps down by one.** The
+  old code appended the step and sorted, so two steps shared an order number
+  and the new step came second.
+- **`checklist` and `outputs` accept a list.** The comma-separated string split
+  the item "listed (add, find, change)" into three items. A string still splits
+  on commas, so existing callers see no change.
+
 ### Removed: the correction gate's escalation ladder and its instrumentation
 
 Hook payload 28. About 130 source lines and 350 test lines out. The operator

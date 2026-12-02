@@ -531,6 +531,20 @@ class QdrantVectorStore:
 
         return matches
 
+    def remove_workflow(self, workflow_id: str) -> None:
+        """Remove a workflow from the workflows collection.
+
+        Deleting an absent point is a no-op in Qdrant. A failure is logged,
+        because the SQLite delete has already committed by this point.
+        """
+        try:
+            self.client.delete(
+                collection_name=self.get_or_create_workflow_collection(),
+                points_selector=[string_to_uuid(workflow_id)],
+            )
+        except Exception as e:
+            logger.warning(f"Failed to remove workflow '{workflow_id}' from vector store: {e}")
+
     # Community summary collection support
     def get_or_create_community_collection(self) -> str:
         """Get or create the community_summaries collection.

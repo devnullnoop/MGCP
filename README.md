@@ -459,7 +459,7 @@ Moving to a new machine means `mgcp-backup` on the old one and
 empty store.
 
 
-## MCP Tools (51 total)
+## MCP Tools (54 total)
 
 ### Lesson Discovery (5)
 | Tool | Purpose |
@@ -495,7 +495,7 @@ empty store.
 | `remove_catalogue_item` | Remove item |
 | `get_catalogue_item` | Get item details |
 
-### Workflows (8)
+### Workflows (11)
 | Tool | Purpose |
 |------|---------|
 | `list_workflows` | List available workflows |
@@ -504,7 +504,10 @@ empty store.
 | `get_workflow_step` | Get step with lessons |
 | `create_workflow` | Create workflow |
 | `update_workflow` | Update workflow |
-| `add_workflow_step` | Add step |
+| `add_workflow_step` | Add a step at a position. Later steps move down |
+| `update_workflow_step` | Edit a step, or move it to a new position |
+| `remove_workflow_step` | Remove a step |
+| `delete_workflow` | Delete a workflow and its steps |
 | `link_lesson_to_workflow_step` | Link lesson to step |
 
 ### Community Detection (3)
@@ -954,7 +957,7 @@ programs owning the same files with different assumptions is its own problem.
 Without any of this, the built-in index no longer locks you out. SQLite and the
 search index open separately. Project context, the journal, reading notes by
 name, workflows, and six of REM's seven jobs all work while another program holds
-the index. The ten tools that need search report which process is holding it.
+the index. The eleven tools that need search report which process is holding it.
 Writes go to SQLite and are added to the index the next time it opens.
 `add_lesson` keeps working in particular, because it is the only way to clear the
 apology gate.

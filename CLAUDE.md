@@ -94,7 +94,7 @@ The system flows from Claude/LLM through MCP Protocol to the MGCP Server, which 
 
 All source files are in `src/mgcp/`:
 
-- `server.py` - MCP server with 51 tools
+- `server.py` - MCP server with 54 tools
 - `models.py` - Pydantic models (Lesson, ProjectContext, ProjectCatalogue, SecurityNote, Convention, etc.)
 - `graph.py` - NetworkX graph operations with typed relationships and Louvain community detection
 - `embedding.py` - Centralized BGE embedding model (`BAAI/bge-base-en-v1.5`); daemon-first with an in-process fallback
@@ -138,10 +138,10 @@ nothing to show it. The server keeps its data in `~/.mgcp/qdrant-server`, which 
 built-in directory.
 
 **A locked search index does not stop unrelated tools.** `_ensure_initialized` opens SQLite,
-the graph, and telemetry. `_ensure_vector_stores` opens Qdrant the first time one of the ten
+the graph, and telemetry. `_ensure_vector_stores` opens Qdrant the first time one of the eleven
 tools that need it asks, and raises `VectorStoreUnavailableError` naming the process holding the
 lock and the `mgcp-qdrant setup` remedy. The two used to share one `try` block, so a lock held by
-another process failed all 51 tools. That included `read_soliloquy` and `get_project_context`,
+another process failed every tool. That included `read_soliloquy` and `get_project_context`,
 which need no search at all, so a session that started while a previous session's server was
 still running could neither load its memory nor save it. Writes now continue instead of failing,
 because `add_lesson` or `refine_lesson` is the only exit from the apology gate, and
@@ -180,7 +180,7 @@ unchanged.
 - Decisions with rationale
 - Error patterns with solutions
 
-### MCP Tools (51 total)
+### MCP Tools (54 total)
 
 **Lesson Discovery & Retrieval (5):**
 - `query_lessons` - Semantic search for relevant lessons
@@ -208,14 +208,17 @@ unchanged.
 - `remove_catalogue_item` - Remove a catalogue item
 - `get_catalogue_item` - Get full item details
 
-**Workflows (8):**
+**Workflows (11):**
 - `list_workflows` - List all available workflows
 - `query_workflows` - Semantic match task to workflows
 - `get_workflow` - Get workflow with all steps and linked lessons
 - `get_workflow_step` - Get step details with expanded lessons
 - `create_workflow` - Create a new workflow
 - `update_workflow` - Update workflow metadata/triggers
-- `add_workflow_step` - Add a step to a workflow
+- `add_workflow_step` - Add a step at a position. A step already there, and every later step, moves down by one. Two steps used to share one order number. `checklist` and `outputs` accept a list, because the comma-separated string split an item that contains a comma
+- `update_workflow_step` - Edit a step's name, description, guidance, checklist or outputs, or move it with `order`. A move renumbers every step from 1, because `get_next_step` looks for the order one higher and a gap ends the workflow early
+- `remove_workflow_step` - Remove a step and close the gap. Refused while the step is the active workflow's current step, because the hook replays that step every turn
+- `delete_workflow` - Delete a workflow from SQLite and the search index. Refused while the workflow is active, and while the index is unavailable, for the reason `delete_lesson` gives
 - `link_lesson_to_workflow_step` - Link lesson to workflow step
 
 **Community Detection (3):**

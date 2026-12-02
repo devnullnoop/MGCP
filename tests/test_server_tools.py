@@ -28,6 +28,7 @@ from mgcp.server import (
     add_workflow_step,
     create_workflow,
     delete_lesson,
+    delete_workflow,
     detect_communities,
     get_catalogue_item,
     get_lesson,
@@ -46,6 +47,7 @@ from mgcp.server import (
     rem_run,
     rem_status,
     remove_catalogue_item,
+    remove_workflow_step,
     reset_reminder_state,
     save_community_summary,
     save_project_context,
@@ -56,6 +58,7 @@ from mgcp.server import (
     update_project_todo,
     update_workflow,
     update_workflow_state,
+    update_workflow_step,
 )
 from mgcp.telemetry import TelemetryLogger
 
@@ -1255,6 +1258,36 @@ class TestAddWorkflowStep:
         assert "Added step" in result
 
     @pytest.mark.asyncio
+    async def test_insert_at_taken_position_moves_later_steps(self, server_stores, seeded_workflow):
+        store = server_stores["store"]
+        before = [s.id for s in (await store.get_workflow("test-workflow")).steps]
+        await add_workflow_step(
+            workflow_id="test-workflow",
+            step_id="inserted",
+            name="Inserted",
+            description="Goes first",
+            order=1,
+        )
+        steps = (await store.get_workflow("test-workflow")).steps
+        assert [s.id for s in steps] == ["inserted", *before]
+        orders = [s.order for s in steps]
+        assert len(set(orders)) == len(orders)
+
+    @pytest.mark.asyncio
+    async def test_checklist_list_keeps_commas(self, server_stores, seeded_workflow):
+        store = server_stores["store"]
+        await add_workflow_step(
+            workflow_id="test-workflow",
+            step_id="with-list",
+            name="With List",
+            description="Checklist passed as a list",
+            order=9,
+            checklist=["listed (add, find, change)", "second"],
+        )
+        step = (await store.get_workflow("test-workflow")).get_step("with-list")
+        assert step.checklist == ["listed (add, find, change)", "second"]
+
+    @pytest.mark.asyncio
     async def test_duplicate_step(self, seeded_workflow):
         result = await add_workflow_step(
             workflow_id="test-workflow",
@@ -1275,6 +1308,105 @@ class TestAddWorkflowStep:
             order=1,
         )
         assert "not found" in result.lower()
+
+
+async def _step_ids(server_stores):
+    workflow = await server_stores["store"].get_workflow("test-workflow")
+    return [(s.id, s.order) for s in workflow.steps]
+
+
+class TestUpdateWorkflowStep:
+    @pytest.mark.asyncio
+    async def test_edits_text_and_keeps_the_rest(self, server_stores, seeded_workflow):
+        result = await update_workflow_step(
+            "test-workflow", "step-one", name="Renamed", checklist=["a (b, c)", "d"]
+        )
+        assert "Updated step" in result
+        step = (await server_stores["store"].get_workflow("test-workflow")).get_step("step-one")
+        assert step.name == "Renamed"
+        assert step.checklist == ["a (b, c)", "d"]
+        assert step.description == "Do the first thing"
+
+    @pytest.mark.asyncio
+    async def test_empty_list_clears_checklist(self, server_stores, seeded_workflow):
+        await update_workflow_step("test-workflow", "step-one", checklist=[])
+        step = (await server_stores["store"].get_workflow("test-workflow")).get_step("step-one")
+        assert step.checklist == []
+
+    @pytest.mark.asyncio
+    async def test_move_renumbers_from_one(self, server_stores, seeded_workflow):
+        await add_workflow_step("test-workflow", "step-three", "Third", "Third thing", 3)
+        await update_workflow_step("test-workflow", "step-three", order=1)
+        assert await _step_ids(server_stores) == [
+            ("step-three", 1), ("step-one", 2), ("step-two", 3),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_move_past_the_end_goes_last(self, server_stores, seeded_workflow):
+        await update_workflow_step("test-workflow", "step-one", order=99)
+        assert await _step_ids(server_stores) == [("step-two", 1), ("step-one", 2)]
+
+    @pytest.mark.asyncio
+    async def test_no_arguments_writes_nothing(self, server_stores, seeded_workflow):
+        result = await update_workflow_step("test-workflow", "step-one")
+        assert "No updates" in result
+        assert (await server_stores["store"].get_workflow("test-workflow")).version == 1
+
+    @pytest.mark.asyncio
+    async def test_unknown_step(self, seeded_workflow):
+        result = await update_workflow_step("test-workflow", "nope", name="X")
+        assert "not found" in result
+
+
+class TestRemoveWorkflowStep:
+    @pytest.fixture(autouse=True)
+    def _own_state_file(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("mgcp.reminder_state.STATE_FILE", tmp_path / "state.json")
+        monkeypatch.setattr("mgcp.reminder_state.STATE_DIR", tmp_path)
+
+    @pytest.mark.asyncio
+    async def test_removes_and_closes_the_gap(self, server_stores, seeded_workflow):
+        result = await remove_workflow_step("test-workflow", "step-one")
+        assert "Removed step" in result
+        assert await _step_ids(server_stores) == [("step-two", 1)]
+
+    @pytest.mark.asyncio
+    async def test_refuses_the_current_step(self, server_stores, seeded_workflow):
+        await update_workflow_state(active_workflow="test-workflow", current_step="step-one")
+        result = await remove_workflow_step("test-workflow", "step-one")
+        assert "Nothing was removed" in result
+        assert len(await _step_ids(server_stores)) == 2
+
+    @pytest.mark.asyncio
+    async def test_unknown_step(self, seeded_workflow):
+        assert "not found" in await remove_workflow_step("test-workflow", "nope")
+
+
+class TestDeleteWorkflow:
+    @pytest.fixture(autouse=True)
+    def _own_state_file(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("mgcp.reminder_state.STATE_FILE", tmp_path / "state.json")
+        monkeypatch.setattr("mgcp.reminder_state.STATE_DIR", tmp_path)
+
+    @pytest.mark.asyncio
+    async def test_deletes_from_store_and_search(self, server_stores, seeded_workflow):
+        await query_workflows("unit test")  # puts the workflow in the search index
+        result = await delete_workflow("test-workflow")
+        assert result == "Deleted workflow: test-workflow"
+        assert await server_stores["store"].get_workflow("test-workflow") is None
+        hits = server_stores["vector_store"].query_workflows("unit test")
+        assert "test-workflow" not in [wf_id for wf_id, _, _ in hits]
+
+    @pytest.mark.asyncio
+    async def test_refuses_the_active_workflow(self, server_stores, seeded_workflow):
+        await update_workflow_state(active_workflow="test-workflow")
+        result = await delete_workflow("test-workflow")
+        assert "Nothing was deleted" in result
+        assert await server_stores["store"].get_workflow("test-workflow") is not None
+
+    @pytest.mark.asyncio
+    async def test_not_found(self, server_stores):
+        assert "not found" in (await delete_workflow("nonexistent")).lower()
 
 
 class TestGetWorkflowStep:

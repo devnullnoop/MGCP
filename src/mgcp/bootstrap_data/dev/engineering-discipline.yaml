@@ -334,15 +334,15 @@ lessons:
     parent_id: code-quality
     tags: [meta, enforcement, lesson-design, hooks, promoted]
 
-  - id: git-push-requires-proof
+  - id: run-tests-before-push
     trigger: |-
-      git push, pushing code, push to remote
+      git push, pushing code, push to remote, renamed term, stale documentation reference
     action: |-
-      BEFORE git push: (1) Run `grep -r 'OLD_TERM' *.md` for any terms that changed in this commit, (2) SHOW the grep output in your response, (3) If any matches, fix them first, (4) Only then push. The push command must appear AFTER the grep output in the same response.
+      NEVER push code to remote without proof that it is ready. Before the push command, in the same response: (1) Run `ruff check src/ tests/`. (2) Run the test suite and confirm every test passes. (3) For each term this change renamed or removed, run `grep -r 'OLD_TERM' *.md` and SHOW the output. Fix every match first. The push command must appear AFTER the test and grep output. If anything fails, fix it before pushing. No exceptions.
     rationale: |-
-      Pushed ChromaDB references in docs after migrating to Qdrant. The hook said "MANDATORY DOC REVIEW" but I ignored it because there was no enforcement. Requiring visible proof creates a checkpoint that can't be skipped silently.
+      A push deleted hook files and left the tests that referenced them, and CI failed at once. Another push left ChromaDB references in the docs after the migration to Qdrant. A doc review instruction existed and was skipped, because nothing made the check visible. Showing the output before the push command is the checkpoint.
     parent_id: git-practices
-    tags: [git, documentation, enforcement, verification, promoted]
+    tags: [git, ci, testing, discipline, documentation, enforcement, verification, promoted]
 
   - id: proof-based-security-auditing
     trigger: |-

@@ -78,7 +78,7 @@ queries:
     query: "about to git push this branch, what do I need to do first"
     paraphrase: "what should happen before I push to the remote"
     gold: run-tests-before-push
-    relevant: [run-tests-before-push, lint-before-push, verify-before-push, git-push-requires-proof, run-ci-locally-before-push, query-before-git-operations]
+    relevant: [run-tests-before-push, lint-before-push, verify-before-push, run-ci-locally-before-push, query-before-git-operations]
     kind: positive
 
   - id: commit-message-attribution

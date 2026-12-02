@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deselects its markers, so an ordinary run includes it. The docstring now
   says so.
 
+### Changed: one seeded lesson covers the checks before a push
+
+- **`run-tests-before-push` replaces `git-push-requires-proof` in the seed
+  data.** Both used the trigger "git push, pushing code, push to remote", so a
+  push query returned both. The action now holds both rules: lint and tests,
+  and a visible search for each renamed term.
+
 ### Added: tools to edit, move, remove and delete workflow steps
 
 The server has 55 tools, up from 51. A workflow could be created and extended,

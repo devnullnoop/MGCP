@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: a test wrote its lessons into the live search index
+
+- **The two-process test now starts its server on its own port.**
+  `mgcp-qdrant setup` adopts any server that already answers on its port. On
+  the default port, a machine that runs MGCP gave the test its live index, and
+  each run left four test lessons there. The test now asserts that it started
+  the server it writes to.
+- **`mgcp-qdrant` sets the gRPC port to the HTTP port plus one.** gRPC is a
+  second protocol that Qdrant serves and MGCP does not use. It stayed on 6334
+  for every HTTP port, so a second server could not start beside the first.
+- **The test's docstring said an ordinary `pytest` run skips it.** Nothing
+  deselects its markers, so an ordinary run includes it. The docstring now
+  says so.
+
 ### Added: tools to edit, move, remove and delete workflow steps
 
 The server has 55 tools, up from 51. A workflow could be created and extended,

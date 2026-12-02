@@ -321,6 +321,28 @@ def running_pid() -> int | None:
     return pid
 
 
+def _server_env(port: int) -> dict[str, str]:
+    """Return the environment the Qdrant process starts with."""
+    env = dict(os.environ)
+    env.update({
+        "QDRANT__SERVICE__HOST": DEFAULT_HOST,
+        "QDRANT__SERVICE__HTTP_PORT": str(port),
+        # Qdrant also opens a second port for gRPC, a binary protocol MGCP does
+        # not use. It defaults to 6334 whatever the HTTP port is, so a second
+        # server on another HTTP port would collide with the first one there.
+        "QDRANT__SERVICE__GRPC_PORT": str(port + 1),
+        "QDRANT__STORAGE__STORAGE_PATH": str(storage_dir() / "storage"),
+        "QDRANT__STORAGE__SNAPSHOTS_PATH": str(storage_dir() / "snapshots"),
+        # Local address only. Nothing outside this computer can reach the store,
+        # so it needs no password. This follows the same reasoning as the shared
+        # embedding model's socket. The dashboard already has an open finding for
+        # running without authentication, and this must not add a second one on a
+        # wider interface.
+        "QDRANT__TELEMETRY_DISABLED": "true",
+    })
+    return env
+
+
 def start(port: int = DEFAULT_PORT, wait: bool = True, progress: bool = True) -> str:
     """Start the local Qdrant, or return the URL if one already answers."""
     url = default_url(port)
@@ -338,19 +360,7 @@ def start(port: int = DEFAULT_PORT, wait: bool = True, progress: bool = True) ->
     storage_dir().mkdir(parents=True, exist_ok=True)
     log_file().parent.mkdir(parents=True, exist_ok=True)
 
-    env = dict(os.environ)
-    env.update({
-        "QDRANT__SERVICE__HOST": DEFAULT_HOST,
-        "QDRANT__SERVICE__HTTP_PORT": str(port),
-        "QDRANT__STORAGE__STORAGE_PATH": str(storage_dir() / "storage"),
-        "QDRANT__STORAGE__SNAPSHOTS_PATH": str(storage_dir() / "snapshots"),
-        # Local address only. Nothing outside this computer can reach the store,
-        # so it needs no password. This follows the same reasoning as the shared
-        # embedding model's socket. The dashboard already has an open finding for
-        # running without authentication, and this must not add a second one on a
-        # wider interface.
-        "QDRANT__TELEMETRY_DISABLED": "true",
-    })
+    env = _server_env(port)
 
     # Detached, so it outlives the session that needed it first: the whole point
     # is that several sessions share it.

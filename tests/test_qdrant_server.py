@@ -346,13 +346,36 @@ class TestConfigFile:
             config.load_config()
 
 
+def _free_port_pair() -> int:
+    """Return a port P where P and P + 1 are both free on the local address.
+
+    Qdrant listens for HTTP on P and for gRPC on P + 1.
+    """
+    import socket
+
+    for _ in range(50):
+        with socket.socket() as first:
+            first.bind(("127.0.0.1", 0))
+            port = first.getsockname()[1]
+            with socket.socket() as second:
+                try:
+                    second.bind(("127.0.0.1", port + 1))
+                except OSError:
+                    continue
+                return port
+    raise RuntimeError("no free port pair found")
+
+
 @pytest.mark.integration
 @pytest.mark.slow
 class TestRealMultiSession:
     """The whole point, against a real downloaded server and two real processes.
 
-    Marked integration+slow: it downloads ~27 MB and starts a server, so an
-    ordinary `pytest` run skips it. Run with:
+    It downloads about 27 MB and starts a server. The integration and slow
+    markers label it and nothing deselects them, so an ordinary `pytest` run
+    includes it. To leave it out, run:
+        pytest -m "not slow"
+    To run it alone:
         pytest tests/test_qdrant_server.py -m "integration and slow"
     """
 
@@ -362,11 +385,23 @@ class TestRealMultiSession:
         import textwrap
 
         env = {**__import__("os").environ, "MGCP_DATA_DIR": str(tmp_path)}
+        env.pop("MGCP_QDRANT_URL", None)
+        # The test server gets its own port. `setup` adopts any server that
+        # already answers on the port it is given, so on the default port a
+        # machine running MGCP handed this test the operator's live index, and
+        # the four lessons below were written into it.
+        port = _free_port_pair()
         setup = subprocess.run(
-            [sys.executable, "-m", "mgcp.qdrant_server", "setup"],
+            [sys.executable, "-m", "mgcp.qdrant_server", "setup", "--port", str(port)],
             capture_output=True, text=True, env=env, timeout=600,
         )
         assert setup.returncode == 0, setup.stderr
+        written = json.loads((tmp_path / "config.json").read_text())["qdrant_url"]
+        assert written == f"http://127.0.0.1:{port}", written
+        assert (tmp_path / "qdrant-server.pid").exists(), (
+            "setup adopted a server it did not start, so the test would write "
+            "to a store it does not own"
+        )
         try:
             writer = textwrap.dedent("""
                 import asyncio, sys, warnings

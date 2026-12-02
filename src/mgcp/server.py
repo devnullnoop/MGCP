@@ -1756,6 +1756,45 @@ async def link_lesson_to_workflow_step(
 
 
 @mcp.tool()
+async def unlink_lesson_from_workflow_step(
+    workflow_id: str,
+    step_id: str,
+    lesson_id: str,
+) -> str:
+    """Remove the link between a lesson and a workflow step.
+
+    The lesson stays in the store and stays linked to any other step. A link to
+    a lesson that was deleted since can be removed the same way.
+
+    Args:
+        workflow_id: The workflow identifier
+        step_id: The step identifier (e.g., 'research', 'execute')
+        lesson_id: The lesson to unlink
+    """
+    store, graph, telemetry = await _ensure_initialized()
+
+    workflow = await store.get_workflow(workflow_id)
+    if not workflow:
+        return f"Workflow not found: {workflow_id}"
+
+    step = workflow.get_step(step_id)
+    if not step:
+        return f"Step '{step_id}' not found in workflow '{workflow_id}'"
+
+    kept = [link for link in step.lessons if link.lesson_id != lesson_id]
+    if len(kept) == len(step.lessons):
+        linked = ", ".join(link.lesson_id for link in step.lessons) or "none"
+        return (
+            f"Lesson '{lesson_id}' is not linked to step '{step_id}'. "
+            f"Nothing was written. Linked lessons: {linked}."
+        )
+
+    step.lessons = kept
+    await store.save_workflow(workflow)
+    return f"Unlinked lesson '{lesson_id}' from step '{step_id}' in workflow '{workflow_id}'"
+
+
+@mcp.tool()
 async def create_workflow(
     workflow_id: str,
     name: str,

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added: tools to edit, move, remove and delete workflow steps
 
-The server has 54 tools, up from 51. A workflow could be created and extended,
+The server has 55 tools, up from 51. A workflow could be created and extended,
 and nothing could change it afterwards.
 
 - **`update_workflow_step` edits a step or moves it.** It changes the name,
@@ -19,6 +19,8 @@ and nothing could change it afterwards.
   current step of the active workflow, because the hook replays that step.
 - **`delete_workflow` deletes a workflow** from SQLite and the search index. It
   refuses the active workflow. It also refuses while the index is unavailable.
+- **`unlink_lesson_from_workflow_step` removes one lesson link from a step.**
+  The lesson stays in the store. `link_lesson_to_workflow_step` had no reverse.
 
 ### Fixed: `add_workflow_step` kept two steps at one position
 

@@ -94,7 +94,7 @@ The system flows from Claude/LLM through MCP Protocol to the MGCP Server, which 
 
 All source files are in `src/mgcp/`:
 
-- `server.py` - MCP server with 54 tools
+- `server.py` - MCP server with 55 tools
 - `models.py` - Pydantic models (Lesson, ProjectContext, ProjectCatalogue, SecurityNote, Convention, etc.)
 - `graph.py` - NetworkX graph operations with typed relationships and Louvain community detection
 - `embedding.py` - Centralized BGE embedding model (`BAAI/bge-base-en-v1.5`); daemon-first with an in-process fallback
@@ -180,7 +180,7 @@ unchanged.
 - Decisions with rationale
 - Error patterns with solutions
 
-### MCP Tools (54 total)
+### MCP Tools (55 total)
 
 **Lesson Discovery & Retrieval (5):**
 - `query_lessons` - Semantic search for relevant lessons
@@ -208,7 +208,7 @@ unchanged.
 - `remove_catalogue_item` - Remove a catalogue item
 - `get_catalogue_item` - Get full item details
 
-**Workflows (11):**
+**Workflows (12):**
 - `list_workflows` - List all available workflows
 - `query_workflows` - Semantic match task to workflows
 - `get_workflow` - Get workflow with all steps and linked lessons
@@ -220,6 +220,7 @@ unchanged.
 - `remove_workflow_step` - Remove a step and close the gap. Refused while the step is the active workflow's current step, because the hook replays that step every turn
 - `delete_workflow` - Delete a workflow from SQLite and the search index. Refused while the workflow is active, and while the index is unavailable, for the reason `delete_lesson` gives
 - `link_lesson_to_workflow_step` - Link lesson to workflow step
+- `unlink_lesson_from_workflow_step` - Remove that link. The lesson stays in the store, and a link to a lesson deleted since can be removed the same way
 
 **Community Detection (3):**
 - `detect_communities` - Auto-detect topic clusters using Louvain algorithm

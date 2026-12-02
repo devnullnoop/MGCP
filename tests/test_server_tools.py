@@ -55,6 +55,7 @@ from mgcp.server import (
     search_catalogue,
     search_communities,
     spider_lessons,
+    unlink_lesson_from_workflow_step,
     update_project_todo,
     update_workflow,
     update_workflow_state,
@@ -1407,6 +1408,30 @@ class TestDeleteWorkflow:
     @pytest.mark.asyncio
     async def test_not_found(self, server_stores):
         assert "not found" in (await delete_workflow("nonexistent")).lower()
+
+
+class TestUnlinkLessonFromWorkflowStep:
+    @pytest.mark.asyncio
+    async def test_unlinks_and_keeps_the_lesson(self, server_stores, seeded_workflow, seeded_lesson):
+        await link_lesson_to_workflow_step("test-workflow", "step-one", seeded_lesson, "applies")
+        await link_lesson_to_workflow_step("test-workflow", "step-two", seeded_lesson, "applies")
+        result = await unlink_lesson_from_workflow_step("test-workflow", "step-one", seeded_lesson)
+        assert "Unlinked lesson" in result
+        store = server_stores["store"]
+        workflow = await store.get_workflow("test-workflow")
+        assert workflow.get_step("step-one").lessons == []
+        assert [link.lesson_id for link in workflow.get_step("step-two").lessons] == [seeded_lesson]
+        assert await store.get_lesson(seeded_lesson) is not None
+
+    @pytest.mark.asyncio
+    async def test_not_linked_writes_nothing(self, seeded_workflow):
+        result = await unlink_lesson_from_workflow_step("test-workflow", "step-one", "absent")
+        assert "is not linked" in result
+
+    @pytest.mark.asyncio
+    async def test_unknown_step(self, seeded_workflow):
+        result = await unlink_lesson_from_workflow_step("test-workflow", "nope", "absent")
+        assert "not found" in result
 
 
 class TestGetWorkflowStep:

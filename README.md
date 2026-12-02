@@ -459,7 +459,7 @@ Moving to a new machine means `mgcp-backup` on the old one and
 empty store.
 
 
-## MCP Tools (54 total)
+## MCP Tools (55 total)
 
 ### Lesson Discovery (5)
 | Tool | Purpose |
@@ -495,7 +495,7 @@ empty store.
 | `remove_catalogue_item` | Remove item |
 | `get_catalogue_item` | Get item details |
 
-### Workflows (11)
+### Workflows (12)
 | Tool | Purpose |
 |------|---------|
 | `list_workflows` | List available workflows |
@@ -509,6 +509,7 @@ empty store.
 | `remove_workflow_step` | Remove a step |
 | `delete_workflow` | Delete a workflow and its steps |
 | `link_lesson_to_workflow_step` | Link lesson to step |
+| `unlink_lesson_from_workflow_step` | Remove that link. The lesson stays |
 
 ### Community Detection (3)
 | Tool | Purpose |
